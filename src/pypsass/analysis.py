@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pandas as pd
 
 from .bam import contig_lengths, parse_region, read_depth
 from .counts import ContigCounts, InputError
-from .vcf import read_vcf_counts
+from .vcf import read_vcf_counts, vcf_contigs
 
 log = logging.getLogger("pypsass")
 
@@ -35,6 +36,19 @@ class Params:
             raise InputError("--min-depth must be at least 2")
         if self.window_size < 1 or self.output_resolution < 1:
             raise InputError("--window-size and --output-resolution must be positive")
+        if self.output_resolution > self.window_size:
+            raise InputError(
+                "--output-resolution must not exceed --window-size "
+                "(windows would leave parts of the genome uncovered)"
+            )
+        for name in ("freq_het", "freq_hom"):
+            if not 0 <= getattr(self, name) <= 1:
+                raise InputError(f"--{name.replace('_', '-')} must be between 0 and 1")
+        for name in ("range_het", "range_hom"):
+            if not 0 <= getattr(self, name) <= 1:
+                raise InputError(f"--{name.replace('_', '-')} must be between 0 and 1")
+        if self.min_map_quality < 0:
+            raise InputError("--min-map-quality must not be negative")
 
 
 @dataclass
@@ -239,6 +253,45 @@ class Outputs:
     plot: Path | None
 
 
+def check_contig_names(names: Iterable[str]) -> None:
+    """Reject contig names that cannot be told apart from a ``chr:start-end`` region."""
+    bad = [n for n in names if ":" in n]
+    if bad:
+        shown = ", ".join(repr(n) for n in bad[:5]) + (", ..." if len(bad) > 5 else "")
+        raise InputError(
+            f"{len(bad)} contig name(s) contain ':' ({shown}), which --region and VCF region "
+            "queries cannot handle; rename them in the reference, BAM and VCF"
+        )
+
+
+def _names(names: Iterable[str]) -> str:
+    names = sorted(names)
+    return ", ".join(repr(n) for n in names[:5]) + (", ..." if len(names) > 5 else "")
+
+
+def check_same_contigs(bam: dict[str, int], vcf: dict[str, int | None]) -> None:
+    """Require the BAM and VCF to describe the same contigs (names, and lengths if declared)."""
+    if not vcf:
+        return  # no ##contig lines: the sites themselves are checked after reading
+    only_bam, only_vcf = set(bam) - set(vcf), set(vcf) - set(bam)
+    problems = []
+    if only_vcf:
+        problems.append(f"{len(only_vcf)} in the VCF only ({_names(only_vcf)})")
+    if only_bam:
+        problems.append(f"{len(only_bam)} in the BAM only ({_names(only_bam)})")
+    if problems:
+        raise InputError(
+            "contig names differ between BAM and VCF: " + "; ".join(problems) + ". "
+            "Use the same reference (and naming, e.g. 'chr1' vs '1') for both"
+        )
+    diff = [n for n in bam if vcf[n] is not None and vcf[n] != bam[n]]
+    if diff:
+        raise InputError(
+            f"contig lengths differ between BAM and VCF for {_names(diff)}: "
+            "they were not made from the same reference"
+        )
+
+
 def run_analysis(
     vcf: Path,
     female_sample: str,
@@ -254,6 +307,8 @@ def run_analysis(
     lengths = contig_lengths(female_bam)
     if lengths != contig_lengths(male_bam):
         raise InputError("female and male BAM files have different reference sequences")
+    check_contig_names(lengths)
+    check_same_contigs(lengths, vcf_contigs(vcf))
 
     bounds: dict[str, tuple[int, int]] = {n: (0, ln) for n, ln in lengths.items()}
     if region:
@@ -261,14 +316,22 @@ def run_analysis(
         if contig not in lengths:
             raise InputError(f"contig {contig!r} not found in the BAM files")
         lo = 0 if start is None else start
-        bounds = {contig: (lo, min(lengths[contig], end if end is not None else lengths[contig]))}
+        hi = lengths[contig] if end is None else min(end, lengths[contig])
+        if lo >= hi:
+            raise InputError(
+                f"region {region!r} starts beyond the end of {contig} ({lengths[contig]} bp)"
+            )
+        bounds = {contig: (lo, hi)}
 
     tables = {t.contig: t for t in read_vcf_counts(vcf, female_sample, male_sample, region)}
-    unknown = sorted(set(tables) - set(lengths))
-    if unknown:
-        log.warning("%d VCF contigs absent from the BAM header are ignored", len(unknown))
-    if not set(tables) & set(bounds):
-        raise InputError("no VCF SNP site falls on a contig of the BAM files")
+    unknown = set(tables) - set(lengths)
+    if unknown:  # only reachable when the VCF header declares no contigs
+        raise InputError(
+            f"{len(unknown)} VCF contig(s) not found in the BAM files ({_names(unknown)}): "
+            "contig names must be the same in BAM and VCF"
+        )
+    if not tables:
+        log.warning("no SNP site found in the VCF (in the region, if given): no Fst or SNP calls")
 
     windows, snps, fsts = [], [], []
     for contig, (lo, hi) in bounds.items():

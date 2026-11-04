@@ -2,7 +2,14 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pypsass.analysis import Params, run_analysis, site_stats, window_frame
+from pypsass.analysis import (
+    Params,
+    check_contig_names,
+    check_same_contigs,
+    run_analysis,
+    site_stats,
+    window_frame,
+)
 from pypsass.bam import parse_region, read_depth
 from pypsass.cli import main
 from pypsass.counts import InputError
@@ -160,3 +167,87 @@ def test_cli_error(bams, pool_vcf, tmp_path, capsys):
     )  # fmt: skip
     assert rc == 1
     assert "error" in capsys.readouterr().err
+
+
+def test_vcf_more_than_three_alts(many_alt_vcf):
+    (t,) = list(read_vcf_counts(many_alt_vcf, "F", "M"))
+    # pos 9 and 11 contain an indel ALT and are dropped; pos 5 keeps all 4 alleles
+    assert t.pos.tolist() == [5]
+    assert t.alt.tolist() == ["C,G,T"]
+    np.testing.assert_array_equal(t.female, [[5, 5, 5, 5]])
+    np.testing.assert_array_equal(t.male, [[20, 0, 0, 0]])
+
+
+def test_region_beyond_contig(bams, pool_vcf, tmp_path):
+    with pytest.raises(InputError, match="beyond"):
+        run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, region="chr1:500-600")
+
+
+def test_no_snps_still_gives_windows(bams, pool_vcf, tmp_path, caplog):
+    # chr1:13-19 holds no SNP
+    out = run_analysis(
+        pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, region="chr1:13-19", plot=False
+    )
+    win = pd.read_csv(out.windows, sep="\t")
+    assert win["n_sites"].tolist() == [0]
+    assert win["fst"].isna().all()
+    assert len(pd.read_csv(out.snps, sep="\t")) == 0
+    assert "no SNP site" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"window_size": 100, "output_resolution": 200},
+        {"freq_het": 1.5},
+        {"range_hom": -0.1},
+        {"min_map_quality": -1},
+    ],
+)
+def test_params_validation(kwargs):
+    with pytest.raises(InputError):
+        Params(**kwargs)
+
+
+def test_contig_names_with_colon(bams, pool_vcf, tmp_path, monkeypatch):
+    check_contig_names(["chr1", "HLA-A*01-01", "scaffold_1"])  # fine
+    with pytest.raises(InputError, match="HLA:A"):
+        check_contig_names(["chr1", "HLA:A"])
+    import tests.conftest as c
+
+    monkeypatch.setattr(c, "CONTIGS", {"chr:1": 10})
+    f = make_bam(tmp_path / "f.bam", [("chr:1", 0, "A", 60)])
+    m = make_bam(tmp_path / "m.bam", [("chr:1", 0, "A", 60)])
+    with pytest.raises(InputError, match="contain ':'"):
+        run_analysis(pool_vcf, "F", "M", f, m, tmp_path / "o", SMALL)
+
+
+def test_check_same_contigs():
+    bam = {"chr1": 50, "chr2": 30}
+    check_same_contigs(bam, {"chr1": 50, "chr2": None})  # length optional
+    check_same_contigs(bam, {})  # headerless VCF: checked on the sites instead
+    with pytest.raises(InputError, match=r"VCF only \('1'"):
+        check_same_contigs(bam, {"1": 50, "2": 30})
+    with pytest.raises(InputError, match="BAM only"):
+        check_same_contigs(bam, {"chr1": 50})
+    with pytest.raises(InputError, match="lengths differ"):
+        check_same_contigs(bam, {"chr1": 50, "chr2": 31})
+
+
+def test_run_rejects_vcf_with_other_contig_names(bams, tmp_path):
+    from .conftest import POOL_VCF
+
+    vcf = tmp_path / "renamed.vcf"
+    vcf.write_text(POOL_VCF.replace("chr", ""))
+    with pytest.raises(InputError, match="contig names differ"):
+        run_analysis(vcf, "F", "M", *bams, tmp_path / "o", SMALL)
+
+
+def test_run_rejects_headerless_vcf_with_unknown_contig(bams, tmp_path):
+    from .conftest import POOL_VCF
+
+    text = "\n".join(line for line in POOL_VCF.splitlines() if not line.startswith("##contig"))
+    vcf = tmp_path / "nohdr.vcf"
+    vcf.write_text(text.replace("chr2", "chrZ") + "\n")
+    with pytest.raises(InputError, match="not found in the BAM"):
+        run_analysis(vcf, "F", "M", *bams, tmp_path / "o", SMALL)

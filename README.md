@@ -26,6 +26,11 @@ uv run pypsass \
     -o results/
 ```
 
+Contig names must not contain `:` (it clashes with `--region chr:start-end`); pypsass stops at
+startup if a BAM contig does. BAM and VCF must also use the same contigs: the contigs declared in the
+VCF header (`##contig`) must match the BAM header names, and lengths when the VCF gives them. A VCF
+without `##contig` lines is checked on its sites instead.
+
 Inputs: a VCF with an `AD` field containing both pool samples, and one coordinate-sorted, indexed BAM
 per pool (same reference as the VCF). Only SNPs are used. Multiallelic sites are analysed allele by
 allele (REF and every comma-separated ALT keep their own `AD` count).
@@ -36,7 +41,7 @@ allele (REF and every comma-separated ALT keep their own `AD` count).
 | `--region` | whole genome | restrict to `chr` or `chr:start-end` (1-based) |
 | `--min-depth` | 10 | minimum depth in **both** pools for a site to be used (at least 2) |
 | `--window-size` | 100000 | window size (bp) |
-| `--output-resolution` | 10000 | distance between window starts (bp) |
+| `--output-resolution` | 10000 | distance between window starts (bp); must not exceed `--window-size` |
 | `--freq-het`, `--range-het` | 0.5, 0.15 | frequency (± range) of an allele in the pool that carries it heterozygously |
 | `--freq-hom`, `--range-hom` | 1, 0.05 | frequency (± range) of that allele in the other pool |
 | `--min-fst` | 0.1 | minimum per-site Fst written to `fst_sites.tsv` |
