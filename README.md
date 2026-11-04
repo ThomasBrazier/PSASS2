@@ -107,7 +107,7 @@ Each figure is a JPEG (180 mm wide, 300 dpi) with an RDS file of the same name, 
 For display, Fst is clipped to 0-1 and the log2 depth ratio to ±3. Windows without a value, such as
 masked ones, are gaps. Contigs follow the BAM header order. In the genome-wide figures, labels are
 skipped where they would overlap. In `circos`, contigs below 1% of the genome, or beyond the 24
-largest, are pooled into one `Other` sector. Characters of contig names unsafe in file names become
+largest, are pooled into one `Other` sector, and a contig named `NA` is labelled `NA_contig`. Characters of contig names unsafe in file names become
 `_`. A later run in the same directory overwrites figures but does not remove other files of
 `figure/contigs/`.
 
@@ -142,9 +142,18 @@ running R server.
 - **Metrics:** tick the columns of `windows.tsv`, `pool_specific_snps.tsv` and `fst_sites.tsv` to show,
   with one panel each. Missing values are gaps.
 
-`windows.tsv` is always complete. Each SNP table holds at most 200,000 rows (`fst_sites.tsv`: the highest
-Fst; `pool_specific_snps.tsv`: evenly spaced rows), and the page says how many are left out. Values are
-rounded to 6 significant digits, so use the TSV files for exact values.
+To keep the page loadable, it holds at most 1,000,000 windows (evenly spaced) and 200,000 rows of each SNP
+table (`fst_sites.tsv`: the highest Fst; `pool_specific_snps.tsv`: evenly spaced). The page and the run's
+log say when rows are left out; evenly spaced windows can miss a narrow peak, so check the TSV files in
+that case, or use a coarser `--output-resolution`. Values are rounded to 6 significant digits, so use the TSV
+files for exact values.
+
+The tests of the page's controls need a browser, and skip without one:
+
+```bash
+uv run --with playwright playwright install chromium-headless-shell
+uv run --with playwright pytest tests/test_dashboard_browser.py
+```
 
 ## Method
 

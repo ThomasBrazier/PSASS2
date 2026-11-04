@@ -8,6 +8,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from pypsass import figures as figures_module
 from pypsass.analysis import Params, run_analysis
 from pypsass.cli import main
 from pypsass.counts import InputError
@@ -292,6 +293,8 @@ def test_dashboard_is_self_contained_and_matches_the_tables(bams, pool_vcf, tmp_
 
 
 def snp_tables(tmp_path: Path, contig: str = "c") -> tuple[Path, Path]:
+    if '"' in contig:  # quoted like the tables that pypsass writes
+        contig = '"' + contig.replace('"', '""') + '"'
     snps = tmp_path / "snps.tsv"
     snps.write_text(
         "contig\tpos\tn_alleles\tpool\tallele\tfreq_female\tfreq_male\tmapq_female\tmapq_male\n"
@@ -317,6 +320,83 @@ def test_dashboard_row_limit(tmp_path):
     assert data["fst_sites"]["pos"] == [8, 9, 10]  # the highest Fst, in position order
     assert (data["snps"]["n_total"], data["snps"]["n_kept"]) == (10, 3)
     assert data["snps"]["pos"][0] == 1 and data["snps"]["pos"][-1] == 10  # evenly spaced
+
+
+@needs_r
+def test_dashboard_windows_limit(tmp_path, caplog):
+    windows = window_table(tmp_path / "windows.tsv", {"c": 9000})
+    snps, fst = snp_tables(tmp_path)
+    output = tmp_path / "d.html"
+    with caplog.at_level("WARNING", logger="pypsass"):
+        render_dashboard(windows, snps, fst, {"c": (0, 9000)}, output, max_windows=3)
+    data = dashboard_data(output)["windows"]
+    assert (data["n_total"], data["n_kept"]) == (9, 3)
+    assert data["pos"][0] == 500 and data["pos"][-1] == 8500  # evenly spaced, with both ends
+    assert "windows.tsv: the dashboard shows 3 of 9 rows" in caplog.text
+
+
+@needs_r
+def test_dashboard_contig_named_na(tmp_path):
+    windows = window_table(tmp_path / "windows.tsv", {"NA": 5000, "c": 5000})
+    snps, fst = snp_tables(tmp_path, "NA")
+    output = tmp_path / "d.html"
+    render_dashboard(windows, snps, fst, {"NA": (0, 5000), "c": (0, 5000)}, output)
+    data = dashboard_data(output)
+    assert data["contigs"]["name"] == ["NA", "c"]
+    assert set(data["windows"]["contig"]) == {0, 1}
+    assert data["snps"]["contig"][0] == 0
+
+
+@needs_r
+def test_figures_contig_named_na(tmp_path):
+    windows = window_table(tmp_path / "windows.tsv", {"NA": 5000, "c": 5000})
+    figure_dir = tmp_path / "figure"
+    bounds = {"NA": (0, 5000), "c": (0, 5000)}
+    render_figures(windows, bounds, figure_dir, top_contigs=2, circular=True)
+    for name in ("manhattan", "circos", "contigs/NA", "contigs/c"):
+        assert_figure(figure_dir / name)
+    run_r(
+        f'fig = readRDS("{figure_dir}/circos.rds"); '
+        'stopifnot(identical(sort(unique(fig$data$Contig)), c("c", "NA_contig")))'
+    )
+
+
+@needs_r
+def test_dashboard_unknown_contig_fails_clearly(tmp_path):
+    windows = window_table(tmp_path / "windows.tsv", {"c": 5000})
+    snps, fst = snp_tables(tmp_path, "other")
+    with pytest.raises(InputError, match="missing from the analysed"):
+        render_dashboard(windows, snps, fst, {"c": (0, 5000)}, tmp_path / "d.html")
+
+
+@needs_r
+def test_dashboard_with_spaces_in_paths(tmp_path, monkeypatch):
+    assets = tmp_path / "an install" / "R"
+    shutil.copytree(figures_module._DASHBOARD_SCRIPT.parent, assets)
+    monkeypatch.setattr(figures_module, "_DASHBOARD_SCRIPT", assets / "dashboard.R")
+    results = tmp_path / "my results"
+    results.mkdir()
+    windows = window_table(results / "windows.tsv", {"c": 5000})
+    snps, fst = snp_tables(results)
+    output = results / "d.html"
+    render_dashboard(windows, snps, fst, {"c": (0, 5000)}, output)
+    assert dashboard_data(output)["contigs"]["name"] == ["c"]
+
+
+@needs_r
+def test_failed_dashboard_keeps_the_previous_one(tmp_path, monkeypatch):
+    windows = window_table(tmp_path / "windows.tsv", {"c": 5000})
+    snps, fst = snp_tables(tmp_path)
+    output = tmp_path / "d.html"
+    output.write_text("earlier run")
+    assets = tmp_path / "assets"
+    shutil.copytree(figures_module._DASHBOARD_SCRIPT.parent, assets)
+    (assets / "dashboard.js").unlink()
+    monkeypatch.setattr(figures_module, "_DASHBOARD_SCRIPT", assets / "dashboard.R")
+    with pytest.raises(InputError, match="dashboard failed"):
+        render_dashboard(windows, snps, fst, {"c": (0, 5000)}, output)
+    assert output.read_text() == "earlier run"
+    assert [p.name for p in tmp_path.glob("d.html*")] == ["d.html"]
 
 
 @needs_r

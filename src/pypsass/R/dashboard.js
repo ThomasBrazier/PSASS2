@@ -2,6 +2,14 @@
 (function () {
   "use strict";
 
+  // A blank page would look like a page without results.
+  window.addEventListener("error", (event) => {
+    const message = document.getElementById("message");
+    message.textContent = "The dashboard could not load: " + event.message;
+    message.hidden = false;
+    document.getElementById("plot").hidden = true;
+  });
+
   const COLORS = { female: "#D55E00", male: "#0072B2", ink: "#222222", band: "#F3F3F3" };
   const TABLES = [
     { key: "windows", file: "windows.tsv", title: "" },
@@ -368,7 +376,11 @@
 
   function buildNotices() {
     const notices = element("notices");
-    const how = { snps: "evenly spaced rows", fst_sites: "the highest Fst" };
+    const how = {
+      windows: "evenly spaced rows",
+      snps: "evenly spaced rows",
+      fst_sites: "the highest Fst",
+    };
     for (const { key, file } of TABLES) {
       const { n_total: total, n_kept: kept } = data[key];
       if (kept < total) {

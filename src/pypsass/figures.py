@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import logging
 import shutil
 import subprocess
@@ -15,6 +16,7 @@ log = logging.getLogger("pypsass")
 
 R_PACKAGES = ("ggplot2", "patchwork", "sgtr", "circlize", "plotly", "jsonlite")
 DASHBOARD_MAX_ROWS = 200_000  # per SNP table
+DASHBOARD_MAX_WINDOWS = 1_000_000  # above this, a page can exceed what browsers can load
 _FIGURES_SCRIPT = Path(__file__).parent / "R" / "figures.R"
 _DASHBOARD_SCRIPT = Path(__file__).parent / "R" / "dashboard.R"
 _HELP = "see the README for installing them, or use --no-plot to skip the figures and dashboard"
@@ -61,8 +63,11 @@ def check_r() -> None:
 
 
 def _write_contigs(path: Path, bounds: Mapping[str, tuple[int, int]]) -> None:
-    rows = [f"{name}\t{lo}\t{hi}" for name, (lo, hi) in bounds.items()]
-    path.write_text("\n".join(["contig\tstart\tend", *rows]) + "\n")
+    # quoted like the result tables, so that contig names read back the same
+    with path.open("w", newline="") as fh:
+        writer = csv.writer(fh, delimiter="\t", lineterminator="\n")
+        writer.writerow(["contig", "start", "end"])
+        writer.writerows((name, lo, hi) for name, (lo, hi) in bounds.items())
 
 
 def render_figures(
@@ -103,6 +108,7 @@ def render_dashboard(
     bounds: Mapping[str, tuple[int, int]],
     output: Path,
     max_rows: int = DASHBOARD_MAX_ROWS,
+    max_windows: int = DASHBOARD_MAX_WINDOWS,
 ) -> None:
     """Write the interactive dashboard, one HTML file holding its data and code."""
     log.info("building the dashboard")
@@ -120,6 +126,8 @@ def render_dashboard(
                 str(contigs_tsv),
                 str(output),
                 str(max_rows),
+                str(max_windows),
+                str(_DASHBOARD_SCRIPT.parent),
             ]
         )
     if result.returncode != 0:
@@ -127,3 +135,5 @@ def render_dashboard(
             f"building the dashboard failed (the result tables were written; --no-plot skips the "
             f"figures and dashboard):\n{_stderr_tail(result)}"
         )
+    for notice in result.stdout.splitlines():
+        log.warning("%s", notice)

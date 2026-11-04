@@ -1,5 +1,6 @@
 :root { --ink: #222222; --muted: #6b6b6b; --line: #dddddd; --accent: #0072b2; }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; } /* also over a display set below */
 html, body { height: 100%; }
 body { margin: 0; display: flex; color: var(--ink); background: #ffffff;
   font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }

@@ -244,8 +244,10 @@ circos_data = function(windows, layout) {
   position[in_pool] = position[in_pool] + offsets[windows$contig[in_pool]]
   length_of = spans[windows$contig]
   length_of[in_pool] = sum(pooled$span)
+  sectors = ifelse(in_pool, other, windows$contig)
+  sectors[sectors == "NA"] = "NA_contig" # sgtr would read this name as a missing value
   data.frame(
-    Contig = ifelse(in_pool, other, windows$contig),
+    Contig = sectors,
     Position = position,
     Length = unname(length_of),
     Fst = windows$fst_plot,
@@ -314,12 +316,23 @@ contig_file_names = function(contigs) {
   make.unique(gsub("[^A-Za-z0-9._-]", "_", contigs), sep = "_")
 }
 
+# As text first, so that only numeric columns have missing values: "NA" and "T" can be contig names.
+read_table = function(path) {
+  table = read.delim(path, colClasses = "character", na.strings = character(0))
+  numeric_columns = setdiff(names(table), "contig")
+  table[numeric_columns] = lapply(table[numeric_columns], function(x) {
+    values = type.convert(x, na.strings = "NA", as.is = TRUE)
+    if (is.logical(values)) as.numeric(values) else values # a column without any value
+  })
+  table
+}
+
 main = function(args) {
   if (length(args) != 5) {
     stop("usage: figures.R windows.tsv contigs.tsv figure_dir top_contigs circular(0|1)")
   }
-  contigs = read.delim(args[2], colClasses = c(contig = "character"))
-  windows = read.delim(args[1], na.strings = "NA", colClasses = c(contig = "character"))
+  contigs = read_table(args[2])
+  windows = read_table(args[1])
   figure_dir = args[3]
   n_top = as.integer(args[4])
   circular = args[5] == "1"
