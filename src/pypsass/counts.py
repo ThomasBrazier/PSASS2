@@ -48,9 +48,17 @@ class ContigCounts:
 
     def sorted(self) -> ContigCounts:
         """Return a copy ordered by position."""
-        o = np.argsort(self.pos, kind="stable")
+        return self.subset(np.argsort(self.pos, kind="stable"))
+
+    def subset(self, keep: np.ndarray) -> ContigCounts:
+        """Return a copy with the sites selected by ``keep`` (a mask or indices)."""
         return ContigCounts(
-            self.contig, self.pos[o], self.ref[o], self.alt[o], self.female[o], self.male[o]
+            self.contig,
+            self.pos[keep],
+            self.ref[keep],
+            self.alt[keep],
+            self.female[keep],
+            self.male[keep],
         )
 
     @property

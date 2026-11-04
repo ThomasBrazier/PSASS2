@@ -29,6 +29,11 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--female-bam", type=Path, required=True, help="sorted, indexed BAM")
     g.add_argument("--male-bam", type=Path, required=True, help="sorted, indexed BAM")
     g.add_argument("--region", help="restrict to chr or chr:start-end (1-based)")
+    g.add_argument(
+        "--mask",
+        type=Path,
+        help="BED file (0-based, half-open) of regions to exclude from the VCF and BAM analysis",
+    )
 
     o = p.add_argument_group("output")
     o.add_argument("-o", "--output-dir", type=Path, default=Path("pypsass_out"))
@@ -78,6 +83,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             region=args.region,
             plot=not args.no_plot,
             strict_biallelic=args.strict_biallelic,
+            mask=args.mask,
         )
     except InputError as exc:
         print(f"pypsass: error: {exc}", file=sys.stderr)

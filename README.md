@@ -40,6 +40,7 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 |---|---|---|
 | `-o`, `--output-dir` | `pypsass_out` | output directory |
 | `--region` | whole genome | restrict to `chr` or `chr:start-end` (1-based) |
+| `--mask` | none | BED file (0-based, half-open) of regions excluded from the whole analysis |
 | `--strict-biallelic` | off | keep only SNPs with exactly one ALT allele; multiallelic sites are dropped |
 | `--min-depth` | 10 | minimum depth in **both** pools for a site to be used (at least 2) |
 | `--window-size` | 100000 | window size (bp) |
@@ -52,10 +53,11 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 
 ## Outputs (in the output directory)
 
-- `windows.tsv`: one row per sliding window: `contig start end pos n_sites fst avg_het_female
+- `windows.tsv`: one row per sliding window: `contig start end pos n_usable_sites fst avg_het_female
   avg_het_male pi_female pi_male female_snps male_snps depth_female depth_male rel_depth_female rel_depth_male depth_ratio_log2`. `pos` is the window
-  centre. `avg_het_female` / `avg_het_male` are each pool's mean unbiased heterozygosity
-  `(1 - Σp²)·n/(n-1)` over the window's `n_sites` usable sites, the same sites for both pools, not
+  centre. `n_usable_sites` counts the VCF SNP sites outside the `--mask` regions with depth ≥
+  `--min-depth` in both pools, excluding sites where both pools are fixed for the same allele. `avg_het_female` / `avg_het_male` are each pool's mean unbiased heterozygosity
+  `(1 - Σp²)·n/(n-1)` over the window's `n_usable_sites` usable sites, the same sites for both pools, not
   per base pair (`NA` without usable sites). `pi_female` / `pi_male`
   are each pool's nucleotide diversity per callable base (see Method; `NA` without callable
   bases). Relative depth is the window depth divided by the pool's median window depth;
@@ -66,13 +68,14 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 `n_alleles` is the number of alleles of the site in the VCF (REF + ALTs; 2 for a biallelic SNP).
 - `windows.png`: window Fst, pool-specific SNP counts and depth ratio along the genome.
 - `qc_report.txt`: tab-separated read counts per pool (`uniquely_mapped multi_mapped unmapped total`)
-  and mean depth per contig.
+  and mean depth per contig (`contig bases masked_bases female_mean_depth male_mean_depth`).
 
 In the QC report, reads are counted over the whole BAM, even with `--region`, each read once from
 its primary record (the mates of a pair are two reads; duplicates and QC-fail reads are included). A
 mapped read is multi-mapped if its `NH` tag is above 1 or, without that tag, if its mapping quality
-is 0. Mean depth is over the analysed bases of each contig (the region, if given) with the same
-filters as the depth columns of `windows.tsv`, including `--min-map-quality`.
+is 0. Read counts ignore `--mask`. Mean depth is over the analysed, unmasked bases of each contig
+(the region, if given) with the same filters as the depth columns of `windows.tsv`, including
+`--min-map-quality` (`NA` for a fully masked contig).
 
 ## Method
 
@@ -90,6 +93,12 @@ filters as the depth columns of `windows.tsv`, including `--min-map-quality`.
   the variable sites: SNPs filtered out upstream, or multiallelic sites dropped by
   `--strict-biallelic`, lower π. `n` is the read depth, so read sampling is corrected but not the
   finite number of individuals in the pool.
+- `--mask` removes masked bases from all statistics. Masked VCF sites are dropped from every output
+  table and window statistic. Masked bases are left out of window and contig mean depth and of the π
+  denominator `L`. Windows keep their genomic coordinates, so a partly masked window summarises fewer
+  bases; a fully masked one has `n_usable_sites` 0 and `NA` statistics. Masking is per base: a read
+  crossing a mask boundary still counts on its unmasked bases. A site's depth and frequencies come from its
+  `AD` counts, whichever reads gave them. QC read counts are not masked.
 - An allele is **specific to a pool** when it is at `--freq-het` ± `--range-het` in that pool and at
   `--freq-hom` ± `--range-hom` in the other one (REF and each ALT allele are tested; `allele` in `pool_specific_snps.tsv` is the specific allele itself,
   so a multiallelic site can give a row per allele). Window columns

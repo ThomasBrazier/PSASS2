@@ -13,6 +13,7 @@ from pypsass.analysis import (
 from pypsass.bam import ReadCounts, count_reads, parse_region, read_depth
 from pypsass.cli import main
 from pypsass.counts import InputError
+from pypsass.mask import BedMask
 from pypsass.vcf import read_vcf_counts
 
 from .conftest import make_bam
@@ -92,7 +93,7 @@ def test_window_frame(pool_vcf):
     w = window_frame("chr1", 0, 50, s, np.full(50, 2), np.ones(50), SMALL)
     assert len(w) == 1
     row = w.iloc[0]
-    assert (row.n_sites, row.female_snps, row.male_snps) == (4, 2, 1)
+    assert (row.n_usable_sites, row.female_snps, row.male_snps) == (4, 2, 1)
     # Hw: 5/19 (pos 5, 8, 30) and 10/19 (pos 12); Hb: 0.5 at each of the 4 sites
     assert row.fst == pytest.approx(1 - (25 / 19) / 2)
     # same 4 sites for both pools: pos 20 is below min depth in the female pool
@@ -120,7 +121,7 @@ def test_sliding_windows():
     w = window_frame("c", 0, 100, None, d, d, Params(window_size=40, output_resolution=30))
     assert w["start"].tolist() == [1, 31, 61, 91]
     assert w["end"].tolist() == [40, 70, 100, 100]
-    assert w["n_sites"].tolist() == [0, 0, 0, 0]
+    assert w["n_usable_sites"].tolist() == [0, 0, 0, 0]
     assert w["avg_het_female"].isna().all() and w["avg_het_male"].isna().all()
     assert w["pi_female"].isna().all() and w["pi_male"].isna().all()  # depth below min_depth
 
@@ -224,7 +225,7 @@ def test_no_snps_still_gives_windows(bams, pool_vcf, tmp_path, caplog):
         pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, region="chr1:13-19", plot=False
     )
     win = pd.read_csv(out.windows, sep="\t")
-    assert win["n_sites"].tolist() == [0]
+    assert win["n_usable_sites"].tolist() == [0]
     assert win["fst"].isna().all()
     assert len(pd.read_csv(out.snps, sep="\t")) == 0
     assert "no SNP site" in caplog.text
@@ -351,8 +352,8 @@ def test_qc_report(bams, pool_vcf, tmp_path):
     assert "uniquely_mapped\tmulti_mapped\tunmapped\ttotal" in lines[3]
     assert "female\t2\t0\t0\t2" in lines
     assert "male\t2\t0\t0\t2" in lines
-    assert "chr1\t50\t0.4\t1" in lines
-    assert "chr2\t30\t0\t1" in lines
+    assert "chr1\t50\t0\t0.4\t1" in lines
+    assert "chr2\t30\t0\t0\t1" in lines
 
 
 def test_qc_report_region(bams, pool_vcf, tmp_path):
@@ -361,5 +362,171 @@ def test_qc_report_region(bams, pool_vcf, tmp_path):
     )
     lines = out.qc.read_text().splitlines()
     assert "female\t2\t0\t0\t2" in lines  # reads are still counted over the whole BAM
-    assert "chr1\t10\t2\t1" in lines
+    assert "chr1\t10\t0\t2\t1" in lines
     assert not any(line.startswith("chr2") for line in lines)
+
+
+LENGTHS = {"chr1": 50, "chr2": 30}
+
+
+def write_bed(tmp_path, text):
+    path = tmp_path / "mask.bed"
+    path.write_text(text)
+    return path
+
+
+def test_bed_parsing_merges_intervals_and_skips_headers(tmp_path):
+    bed = write_bed(
+        tmp_path,
+        "# comment\ntrack name=x\nbrowser position chr1\n\n"
+        "chr1\t3\t8\textra\nchr1 0 5\nchr1\t8\t10\nchr1\t20\t20\n",
+    )
+    mask = BedMask.from_bed(bed, LENGTHS)
+    assert mask.bases("chr1", 8, 12).tolist() == [True, True, False, False]
+    assert mask.bases("chr1", 0, 50).sum() == 10  # the zero-length interval masks nothing
+    assert not mask.bases("chr2", 0, 30).any()
+    assert not mask.sites("chr2", np.array([0, 29])).any()
+
+
+def test_bed_sites_are_zero_based_half_open(tmp_path):
+    sites = np.array([0, 4, 7, 49])  # 1-based positions 1, 5, 8, 50
+
+    def masked(text):
+        return BedMask.from_bed(write_bed(tmp_path, text), LENGTHS).sites("chr1", sites).tolist()
+
+    assert masked("chr1\t4\t5\n") == [False, True, False, False]
+    assert masked("chr1\t5\t7\n") == [False, False, False, False]
+    assert masked("chr1\t5\t8\n") == [False, False, True, False]
+    assert masked("chr1\t49\t50\nchr1\t0\t1\n") == [True, False, False, True]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "chr1\t1\n",  # too few columns
+        "chr1\ta\t5\n",  # not an integer
+        "chr1\t-1\t5\n",  # negative
+        "chr1\t9\t5\n",  # start > end
+        "chrX\t1\t5\n",  # unknown contig
+        "chr1\t0\t51\n",  # beyond the contig end
+    ],
+)
+def test_bed_invalid(tmp_path, text):
+    with pytest.raises(InputError, match="line 1"):
+        BedMask.from_bed(write_bed(tmp_path, text), LENGTHS)
+
+
+def test_bed_unreadable(tmp_path):
+    with pytest.raises(InputError, match="file not found"):
+        BedMask.from_bed(tmp_path / "missing.bed", LENGTHS)
+    binary = tmp_path / "mask.bed.gz"
+    binary.write_bytes(b"\x1f\x8b\xff\xfe")
+    with pytest.raises(InputError, match="cannot read"):
+        BedMask.from_bed(binary, LENGTHS)
+
+
+def test_window_frame_partial_mask(pool_vcf, tmp_path):
+    t = next(t for t in read_vcf_counts(pool_vcf, "F", "M") if t.contig == "chr1")
+    bed = BedMask.from_bed(write_bed(tmp_path, "chr1\t0\t10\n"), LENGTHS)
+    s = site_stats(t.subset(~bed.sites("chr1", t.pos - 1)), Params())  # pos 5 and 8 are masked
+    depth_f = np.full(50, 20)
+    depth_f[:10] = 1000  # must not reach the mean depth
+    row = window_frame(
+        "chr1", 0, 50, s, depth_f, np.full(50, 30), SMALL, bed.bases("chr1", 0, 50)
+    ).iloc[0]
+    assert row.n_usable_sites == 2  # pos 12 and 30; pos 20 is below min depth in the female pool
+    assert (row.depth_female, row.depth_male) == (20, 30)
+    # 40 unmasked callable bases: female 10/19 at pos 12, 30; male 10/19 at pos 12, 20
+    assert row.pi_female == pytest.approx((20 / 19) / 40)
+    assert row.pi_male == pytest.approx((20 / 19) / 40)
+    assert row.avg_het_female == pytest.approx((20 / 19) / 2)
+    assert row.avg_het_male == pytest.approx((10 / 19) / 2)
+
+
+def test_window_frame_fully_masked_window():
+    masked = np.zeros(50, dtype=bool)
+    masked[:25] = True
+    d = np.full(50, 20)
+    w = window_frame("c", 0, 50, None, d, d, Params(window_size=25, output_resolution=25), masked)
+    assert w["start"].tolist() == [1, 26]  # the window grid is unchanged
+    assert w.loc[0, "n_usable_sites"] == 0
+    for col in ("fst", "pi_female", "pi_male", "depth_female", "depth_male"):
+        assert np.isnan(w.loc[0, col])
+    assert (w.loc[1, "depth_female"], w.loc[1, "pi_female"]) == (20, 0)
+
+
+def test_run_analysis_mask(bams, pool_vcf, tmp_path):
+    bed = write_bed(tmp_path, "chr1\t0\t10\nchr2\t0\t30\n")  # chr2 is fully masked
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, mask=bed)
+    assert out.plot is not None and out.plot.stat().st_size > 0
+    snps = pd.read_csv(out.snps, sep="\t")
+    assert snps[["pos", "pool", "allele"]].values.tolist() == [[30, "female", "G"]]
+    fst = pd.read_csv(out.fst_sites, sep="\t")
+    assert fst[["contig", "pos"]].values.tolist() == [["chr1", 30]]
+    win = pd.read_csv(out.windows, sep="\t").set_index("contig")
+    assert win.loc["chr1", "n_usable_sites"] == 2  # pos 12 and 30
+    assert win.loc["chr1", "female_snps"] == 1
+    assert win.loc["chr1", "depth_female"] == 0  # the female reads are all in the mask
+    assert win.loc["chr1", "depth_male"] == 1
+    assert win.loc["chr2", "n_usable_sites"] == 0
+    assert np.isnan(win.loc["chr2", "depth_male"])
+    lines = out.qc.read_text().splitlines()
+    assert f"Mask: {bed}" in lines
+    assert "## Reads (whole BAM files, mask not applied)" in lines
+    assert "female\t2\t0\t0\t2" in lines  # read counts ignore the mask
+    assert "male\t2\t0\t0\t2" in lines
+    assert "chr1\t50\t10\t0\t1" in lines
+    assert "chr2\t30\t30\tNA\tNA" in lines
+
+
+def test_run_analysis_mask_with_region(bams, pool_vcf, tmp_path):
+    bed = write_bed(tmp_path, "chr1\t4\t5\nchr2\t0\t30\n")
+    out = run_analysis(
+        pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, region="chr1:1-10", plot=False, mask=bed
+    )
+    assert pd.read_csv(out.snps, sep="\t")["pos"].tolist() == [8]
+    win = pd.read_csv(out.windows, sep="\t")
+    assert win["n_usable_sites"].tolist() == [1]
+    lines = out.qc.read_text().splitlines()
+    assert "chr1\t10\t1\t2\t1" in lines  # only the masked bases of the region are reported
+    assert not any(line.startswith("chr2") for line in lines)
+
+
+def test_run_analysis_mask_with_strict_biallelic(bams, pool_vcf, tmp_path):
+    bed = write_bed(tmp_path, "chr1\t7\t8\n")  # removes pos 8
+    out = run_analysis(
+        pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL,
+        plot=False, strict_biallelic=True, mask=bed,
+    )  # fmt: skip
+    assert pd.read_csv(out.snps, sep="\t")["pos"].tolist() == [5]
+    assert pd.read_csv(out.fst_sites, sep="\t")["pos"].tolist() == [5, 3]
+
+
+@pytest.mark.parametrize("text", ["", "# only a comment\n", "chr1\t10\t10\n"])
+def test_run_analysis_empty_mask_changes_nothing(bams, pool_vcf, tmp_path, text):
+    plain = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "a", SMALL, plot=False)
+    masked = run_analysis(
+        pool_vcf, "F", "M", *bams, tmp_path / "b", SMALL,
+        plot=False, mask=write_bed(tmp_path, text),
+    )  # fmt: skip
+    for name in ("windows", "snps", "fst_sites"):
+        assert getattr(plain, name).read_text() == getattr(masked, name).read_text()
+
+
+def test_cli_mask(bams, pool_vcf, tmp_path, capsys):
+    def run(bed):
+        return main(
+            [
+                "--vcf", str(pool_vcf), "--female-sample", "F", "--male-sample", "M",
+                "--female-bam", str(bams[0]), "--male-bam", str(bams[1]),
+                "-o", str(tmp_path / "res"), "--window-size", "50", "--output-resolution", "50",
+                "--no-plot", "--mask", str(bed),
+            ]
+        )  # fmt: skip
+
+    assert run(write_bed(tmp_path, "chr1\t4\t5\n")) == 0
+    assert (
+        5 not in pd.read_csv(tmp_path / "res" / "pool_specific_snps.tsv", sep="\t")["pos"].tolist()
+    )
+    assert run(write_bed(tmp_path, "chrX\t4\t5\n")) == 1
+    assert "chrX" in capsys.readouterr().err

@@ -12,6 +12,7 @@ import pandas as pd
 
 from .bam import ReadCounts, contig_lengths, count_reads, parse_region, read_depth
 from .counts import ContigCounts, InputError
+from .mask import BedMask
 from .vcf import read_vcf_counts, vcf_contigs
 
 log = logging.getLogger("pypsass")
@@ -195,16 +196,21 @@ def window_frame(
     depth_f: np.ndarray,
     depth_m: np.ndarray,
     p: Params,
+    masked: np.ndarray | None = None,
 ) -> pd.DataFrame:
     """Sliding windows of ``window_size`` every ``output_resolution`` bp over ``[lo, hi)``.
 
-    ``depth_f``/``depth_m`` are per-base depths over ``[lo, hi)``.
+    ``depth_f``/``depth_m`` are per-base depths over ``[lo, hi)``. ``masked`` flags the bases
+    of ``[lo, hi)`` left out of depth and diversity; masked sites must already be absent from
+    ``stats``. Fully masked windows are kept, with NaN statistics.
 
     A pool's nucleotide diversity is its summed site heterozygosity divided by its callable
     bases (read depth >= ``min_depth``), so bases without a VCF site count as invariant.
     """
     starts = np.arange(lo, hi, p.output_resolution)
     ends = np.minimum(starts + p.window_size, hi)
+    if masked is None:
+        masked = np.zeros(hi - lo, dtype=bool)
     if stats is None:
         pos0 = np.empty(0, dtype=np.int64)
         zeros = np.zeros(0)
@@ -222,26 +228,30 @@ def window_frame(
         c = _cumsum0(x)
         return c[j] - c[i]
 
-    sum_hw, sum_hb, n_sites = wsum(hw), wsum(hb), wsum(nsite)
+    sum_hw, sum_hb, n_usable_sites = wsum(hw), wsum(hb), wsum(nsite)
     with np.errstate(divide="ignore", invalid="ignore"):
         fst = np.where(sum_hb > 0, 1 - sum_hw / sum_hb, np.nan)
 
         def avg_het(het: np.ndarray) -> np.ndarray:
-            # over the usable sites only, so that both pools average over the same n_sites
+            # over the usable sites only, so that both pools average over the same n_usable_sites
             total = wsum(np.where(hb > 0, np.nan_to_num(het), 0.0))
-            return np.where(n_sites > 0, total / n_sites, np.nan)
+            return np.where(n_usable_sites > 0, total / n_usable_sites, np.nan)
 
         avg_het_f, avg_het_m = avg_het(het_f), avg_het(het_m)
-    width = ends - starts
+
+    def base_sum(x: np.ndarray) -> np.ndarray:
+        c = _cumsum0(x)
+        return c[ends - lo] - c[starts - lo]
+
+    n_unmasked = base_sum(~masked)
 
     def mean_depth(d: np.ndarray) -> np.ndarray:
-        c = _cumsum0(d)
-        return (c[ends - lo] - c[starts - lo]) / width
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.where(n_unmasked > 0, base_sum(d * ~masked) / n_unmasked, np.nan)
 
     def diversity(depth: np.ndarray, het: np.ndarray) -> np.ndarray:
-        callable_bases = depth >= p.min_depth
-        c = _cumsum0(callable_bases)
-        n_callable = c[ends - lo] - c[starts - lo]
+        callable_bases = (depth >= p.min_depth) & ~masked
+        n_callable = base_sum(callable_bases)
         # numerator and denominator must cover the same bases: skip sites on uncallable ones
         idx = pos0 - lo
         inside = (idx >= 0) & (idx < len(depth))
@@ -257,7 +267,7 @@ def window_frame(
             "start": starts + 1,
             "end": ends,
             "pos": (starts + ends + 1) // 2,
-            "n_sites": n_sites.astype(int),
+            "n_usable_sites": n_usable_sites.astype(int),
             "fst": fst,
             "avg_het_female": avg_het_f,
             "avg_het_male": avg_het_m,
@@ -336,8 +346,12 @@ def write_qc_report(
     reads: dict[str, ReadCounts],
     depths: pd.DataFrame,
     region: str | None,
+    mask: Path | None = None,
 ) -> None:
-    """Write the read counts of each pool and the mean depth of each analysed contig."""
+    """Write the read counts of each pool and the mean depth of each analysed contig.
+
+    Read counts always describe the whole BAM files; mean depth leaves out masked bases.
+    """
     read_table = pd.DataFrame(
         [
             {
@@ -352,10 +366,20 @@ def write_qc_report(
     )
     scope = f"region {region}" if region else "whole contigs"
     with path.open("w") as fh:
-        fh.write("# pypsass QC report\n\n## Reads (whole BAM files)\n")
+        fh.write("# pypsass QC report\n")
+        if mask is not None:
+            fh.write(f"Mask: {mask}\n")
+        reads_scope = "whole BAM files, mask not applied" if mask is not None else "whole BAM files"
+        fh.write(f"\n## Reads ({reads_scope})\n")
         read_table.to_csv(fh, sep="\t", index=False)
         fh.write(f"\n## Mean depth per contig ({scope})\n")
-        depths.to_csv(fh, sep="\t", index=False, float_format="%.6g")
+        depths.to_csv(fh, sep="\t", index=False, float_format="%.6g", na_rep="NA")
+
+
+def _remove_masked_sites(tables: dict[str, ContigCounts], bed: BedMask) -> dict[str, ContigCounts]:
+    """Drop masked sites, and the contigs left without any site."""
+    kept = {c: t.subset(~bed.sites(c, t.pos - 1)) for c, t in tables.items()}
+    return {c: t for c, t in kept.items() if len(t) > 0}
 
 
 def run_analysis(
@@ -369,6 +393,7 @@ def run_analysis(
     region: str | None = None,
     plot: bool = True,
     strict_biallelic: bool = False,
+    mask: Path | None = None,
 ) -> Outputs:
     """Run the whole analysis: allele statistics from the VCF, read depth from the BAMs."""
     lengths = contig_lengths(female_bam)
@@ -376,6 +401,7 @@ def run_analysis(
         raise InputError("female and male BAM files have different reference sequences")
     check_contig_names(lengths)
     check_same_contigs(lengths, vcf_contigs(vcf))
+    bed = BedMask.from_bed(mask, lengths) if mask is not None else None
 
     bounds: dict[str, tuple[int, int]] = {n: (0, ln) for n, ln in lengths.items()}
     if region:
@@ -400,8 +426,13 @@ def run_analysis(
             f"{len(unknown)} VCF contig(s) not found in the BAM files ({_names(unknown)}): "
             "contig names must be the same in BAM and VCF"
         )
+    if bed is not None:
+        tables = _remove_masked_sites(tables, bed)
     if not tables:
-        log.warning("no SNP site found in the VCF (in the region, if given): no Fst or SNP calls")
+        log.warning(
+            "no SNP site found in the VCF (in the region and outside the mask, if given): "
+            "no Fst or SNP calls"
+        )
 
     windows, snps, fsts, depths = [], [], [], []
     for contig, (lo, hi) in bounds.items():
@@ -409,13 +440,16 @@ def run_analysis(
         depth_f = read_depth(female_bam, contig, lo, hi, params.min_map_quality)
         depth_m = read_depth(male_bam, contig, lo, hi, params.min_map_quality)
         stats = site_stats(tables[contig], params) if contig in tables else None
-        windows.append(window_frame(contig, lo, hi, stats, depth_f, depth_m, params))
+        masked = bed.bases(contig, lo, hi) if bed is not None else np.zeros(hi - lo, dtype=bool)
+        windows.append(window_frame(contig, lo, hi, stats, depth_f, depth_m, params, masked))
+        unmasked = ~masked
         depths.append(
             {
                 "contig": contig,
                 "bases": hi - lo,
-                "female_mean_depth": depth_f.mean(),
-                "male_mean_depth": depth_m.mean(),
+                "masked_bases": int(masked.sum()),
+                "female_mean_depth": depth_f[unmasked].mean() if unmasked.any() else np.nan,
+                "male_mean_depth": depth_m[unmasked].mean() if unmasked.any() else np.nan,
             }
         )
         if stats is not None:
@@ -443,5 +477,5 @@ def run_analysis(
         plot_windows(win, {c: lengths[c] for c in bounds}, out.plot)
     log.info("counting reads for the QC report")
     reads = {"female": count_reads(female_bam), "male": count_reads(male_bam)}
-    write_qc_report(out.qc, reads, pd.DataFrame(depths), region)
+    write_qc_report(out.qc, reads, pd.DataFrame(depths), region, mask)
     return out
