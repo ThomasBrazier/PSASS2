@@ -38,7 +38,9 @@ def read_vcf_counts(
 ) -> Iterator[ContigCounts]:
     """Yield per-contig counts built from the AD field of the two pool samples.
 
-    With ``strict_biallelic`` only sites with exactly one ALT allele are kept.
+    Only SNP records are kept: a record with any other allele (indel, MNP, ``*``, symbolic) is
+    dropped entirely, even if it also has SNP alleles. With ``strict_biallelic`` only sites with
+    exactly one ALT allele are kept.
     """
     if not vcf.exists():
         raise InputError(f"file not found: {vcf}")
@@ -54,7 +56,8 @@ def read_vcf_counts(
     if missing:
         raise InputError(f"sample(s) {', '.join(missing)} not found in {vcf}")
     try:
-        # A SNP has at most 3 ALT alleles (A, C, G, T), so alt_number=3 (and 4 AD columns) suffices.
+        # A SNP has at most 3 ALT alleles (A, C, G, T), so alt_number=3 (and 4 AD columns) suffices
+        # for the sites kept. It truncates longer ALT lists, which numalt reveals.
         data = allel.read_vcf(
             str(vcf),
             fields=[
@@ -62,6 +65,7 @@ def read_vcf_counts(
                 "variants/POS",
                 "variants/REF",
                 "variants/ALT",
+                "variants/numalt",
                 "calldata/AD",
             ],
             samples=[female_sample, male_sample],
@@ -79,13 +83,17 @@ def read_vcf_counts(
     alt = data["variants/ALT"]  # (n, max_alts), "" where absent
     ad = data["calldata/AD"]  # (variants, samples, alleles); -1 for missing
     chrom, pos = data["variants/CHROM"], data["variants/POS"]
-    # Keep SNPs only (REF and every non-empty ALT is a single A/C/G/T base).
-    snp = np.array(
+    # Keep SNPs only: REF and every ALT is a single A/C/G/T base. More than 3 ALT alleles means
+    # that one is not a SNP allele, even if the truncated ones all look like it.
+    snp = data["variants/numalt"] <= 3
+    snp &= np.array(
         [
             r in BASES and all(a in BASES for a in row if a != "")
             for r, row in zip(ref, alt, strict=True)
         ]
     )
+    if not snp.all():
+        log.info("%d non-SNP record(s) dropped (indels and other variants)", (~snp).sum())
     if strict_biallelic:
         n_alt = np.array([sum(a != "" for a in row) for row in alt])
         multi = snp & (n_alt != 1)

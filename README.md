@@ -41,7 +41,7 @@ VCF header (`##contig`) must match the BAM header names, and lengths when the VC
 without `##contig` lines is checked on its sites instead.
 
 Inputs: a VCF with an `AD` field containing both pool samples, and one coordinate-sorted, indexed BAM
-per pool (same reference as the VCF). Only SNPs are used. By default multiallelic sites are analysed allele by
+per pool (same reference as the VCF). Only SNPs are used: a record with any other allele (indel, MNP, `*`, symbolic) is dropped entirely, even if it also has SNP alleles. By default multiallelic sites are analysed allele by
 allele (REF and every comma-separated ALT keep their own `AD` count); with `--strict-biallelic` only sites
 whose ALT field holds exactly one allele are kept (judged on the VCF, not on which alleles have reads).
 
@@ -136,7 +136,7 @@ fig$draw(fig$tracks, "circos.jpeg", size_mm = 180, res = 300)  # needs sgtr; wri
   of the window's bases with BAM read depth ≥ `--min-depth` in that pool, and the outer sum runs over
   VCF SNP sites on those bases with `AD` depth ≥ `--min-depth` in that pool (the other pool's depth
   does not matter). Callable bases without a site count as invariant, so the VCF must contain all
-  the variable sites: SNPs filtered out upstream, or multiallelic sites dropped by
+  the variable sites: SNPs filtered out upstream, records dropped as non-SNPs, or multiallelic sites dropped by
   `--strict-biallelic`, lower π. `n` is the read depth, so read sampling is corrected but not the
   finite number of individuals in the pool.
 - `--mask` removes masked bases from all statistics. Masked VCF sites are dropped from every output

@@ -531,3 +531,55 @@ def test_cli_mask(bams, pool_vcf, tmp_path, capsys):
     )
     assert run(write_bed(tmp_path, "chrX\t4\t5\n")) == 1
     assert "chrX" in capsys.readouterr().err
+
+
+NON_SNP_RECORDS = [
+    ("AT", "A"),  # deletion
+    ("A", "AT"),  # insertion
+    ("A", "G,AT"),  # SNP and indel alleles
+    ("AT", "GC"),  # MNP
+    ("A", "G,*"),  # spanning deletion
+    ("A", "C,G,AT"),  # indel as the last allele read
+    ("A", "C,G,T,AT"),  # indel beyond the 3 ALT alleles read
+    ("A", "C,G,T,AT,AG"),
+    ("A", "C,G,T,<NON_REF>"),
+]
+
+
+def write_vcf(path, records):
+    """records: (REF, ALT), at chr1 positions 1, 6, 11, ... with depth 10 per allele."""
+    header = (
+        "##fileformat=VCFv4.2\n##contig=<ID=chr1,length=50>\n##contig=<ID=chr2,length=30>\n"
+        '##FORMAT=<ID=AD,Number=R,Type=Integer,Description="Allelic depths">\n'
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tF\tM\n"
+    )
+    lines = []
+    for i, (ref, alt) in enumerate(records):
+        ad = ",".join(["10"] * (1 + len(alt.split(","))))
+        lines.append(f"chr1\t{1 + 5 * i}\t.\t{ref}\t{alt}\t.\t.\t.\tAD\t{ad}\t{ad}\n")
+    path.write_text(header + "".join(lines))
+    return path
+
+
+@pytest.mark.parametrize(("ref", "alt"), NON_SNP_RECORDS)
+def test_non_snp_records_are_dropped(tmp_path, ref, alt):
+    vcf = write_vcf(tmp_path / "v.vcf", [("A", "G"), (ref, alt), ("A", "C,G,T")])
+    (t,) = list(read_vcf_counts(vcf, "F", "M"))
+    assert t.pos.tolist() == [1, 11]  # the SNP sites around it, with 3 ALT alleles still allowed
+
+
+def test_only_non_snp_records(tmp_path, caplog):
+    vcf = write_vcf(tmp_path / "v.vcf", NON_SNP_RECORDS)
+    with caplog.at_level("INFO", logger="pypsass"):
+        assert list(read_vcf_counts(vcf, "F", "M")) == []
+    assert f"{len(NON_SNP_RECORDS)} non-SNP record(s) dropped" in caplog.text
+
+
+def test_indels_are_absent_from_all_outputs(bams, tmp_path):
+    vcf = write_vcf(tmp_path / "v.vcf", [("A", "G"), ("A", "AT"), ("A", "C,G,T,AT")])
+    params = Params(window_size=50, output_resolution=50)
+    plain = write_vcf(tmp_path / "plain.vcf", [("A", "G")])
+    out = run_analysis(vcf, "F", "M", *bams, tmp_path / "o", params, plot=False)
+    ref = run_analysis(plain, "F", "M", *bams, tmp_path / "r", params, plot=False)
+    for name in ("windows", "snps", "fst_sites"):
+        assert getattr(out, name).read_text() == getattr(ref, name).read_text()
