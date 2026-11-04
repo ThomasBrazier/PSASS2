@@ -1,4 +1,4 @@
-# R dependencies of the pypsass figures.
+# R dependencies of the pypsass figures and dashboard.
 name: pypsass-figures
 channels:
   - conda-forge
@@ -8,3 +8,5 @@ dependencies:
   - r-ggplot2
   - r-patchwork
   - r-sgtr
+  - r-plotly
+  - r-jsonlite

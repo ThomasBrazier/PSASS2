@@ -19,7 +19,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="pypsass",
         description="Pooled sequencing analysis for sex signal: allele statistics from a VCF, "
-        "read depth from the BAM files, window summaries and figures.",
+        "read depth from the BAM files, window summaries, figures and an interactive dashboard.",
     )
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     g = p.add_argument_group("inputs")
@@ -37,7 +37,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     o = p.add_argument_group("output")
     o.add_argument("-o", "--output-dir", type=Path, default=Path("pypsass_out"))
-    o.add_argument("--no-plot", action="store_true", help="skip the figures (no R needed)")
+    o.add_argument(
+        "--no-plot", action="store_true", help="skip the figures and dashboard (no R needed)"
+    )
     o.add_argument(
         "--figure-contigs",
         type=int,
@@ -96,7 +98,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except InputError as exc:
         print(f"pypsass: error: {exc}", file=sys.stderr)
         return 1
-    for path in (out.windows, out.snps, out.fst_sites, out.qc, out.figures):
+    for path in (out.windows, out.snps, out.fst_sites, out.qc, out.figures, out.dashboard):
         if path is not None:
             print(f"pypsass: wrote {path}", file=sys.stderr)
     return 0

@@ -1,4 +1,6 @@
+import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -9,7 +11,7 @@ import pytest
 from pypsass.analysis import Params, run_analysis
 from pypsass.cli import main
 from pypsass.counts import InputError
-from pypsass.figures import check_r, render_figures
+from pypsass.figures import check_r, render_dashboard, render_figures
 
 SMALL = Params(window_size=50, output_resolution=50)
 
@@ -69,6 +71,27 @@ def test_no_plot_never_calls_r(bams, pool_vcf, tmp_path, monkeypatch):
     assert not calls.exists()
 
 
+@pytest.mark.parametrize("package", ["plotly", "jsonlite"])
+def test_check_r_names_dashboard_packages(tmp_path, monkeypatch, package):
+    fake_rscript(tmp_path, monkeypatch, f"echo {package}")
+    with pytest.raises(InputError, match=f"{package}.*--no-plot"):
+        check_r()
+
+
+def test_failing_dashboard_keeps_the_tables(bams, pool_vcf, tmp_path, monkeypatch):
+    body = 'case "$*" in *dashboard.R*) echo boom >&2; exit 1;; esac'
+    fake_rscript(tmp_path, monkeypatch, body)
+    with pytest.raises(InputError, match="(?s)dashboard failed.*boom"):
+        run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL)
+    assert (tmp_path / "o" / "windows.tsv").exists()
+
+
+def test_no_plot_has_no_dashboard(bams, pool_vcf, tmp_path):
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, plot=False)
+    assert out.dashboard is None
+    assert not (tmp_path / "o" / "dashboard.html").exists()
+
+
 def test_failing_figures_keep_the_tables(bams, pool_vcf, tmp_path, monkeypatch):
     body = 'case "$*" in *figures.R*) echo boom >&2; exit 1;; esac'
     fake_rscript(tmp_path, monkeypatch, body)
@@ -84,7 +107,10 @@ def test_figure_arguments(bams, pool_vcf, tmp_path, monkeypatch, region, circula
     params = Params(window_size=50, output_resolution=50, figure_contigs=3)
     out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", params, region=region)
     assert out.figures == tmp_path / "o" / "figure"
-    assert calls.read_text().splitlines()[-1].endswith(f"{out.figures} 3 {circular}")
+    figure_call = next(c for c in calls.read_text().splitlines() if "figures.R" in c)
+    assert figure_call.endswith(f"{out.figures} 3 {circular}")
+    dashboard_call = calls.read_text().splitlines()[-1]
+    assert "dashboard.R" in dashboard_call and str(out.dashboard) in dashboard_call
 
 
 def test_cli_rejects_negative_figure_contigs(bams, pool_vcf, tmp_path, capsys):
@@ -223,3 +249,114 @@ def test_figures_with_everything_masked(bams, pool_vcf, tmp_path):
     assert out.figures is not None
     for name in ("manhattan", "diversity", "circos", "contigs/chr1"):
         assert_figure(out.figures / name)
+
+
+# --- dashboard ---
+
+
+def dashboard_data(path: Path) -> dict:
+    html = path.read_text(encoding="utf-8")
+    match = re.search(r'<script type="application/json" id="data">\n?(.*?)\n?</script>', html, re.S)
+    assert match is not None
+    return json.loads(match.group(1))
+
+
+def nulls(values) -> list:
+    return [None if pd.isna(v) else v for v in values]
+
+
+@needs_r
+def test_dashboard_is_self_contained_and_matches_the_tables(bams, pool_vcf, tmp_path):
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL)
+    assert out.dashboard is not None
+    html = out.dashboard.read_text(encoding="utf-8")
+    assert not re.search(r"<script[^>]*\ssrc=", html)
+    assert not re.search(r"<link[^>]*\shref=", html)
+    data = dashboard_data(out.dashboard)
+    assert data["contigs"] == {"name": ["chr1", "chr2"], "start": [0, 0], "end": [50, 30]}
+    win = pd.read_csv(out.windows, sep="\t")
+    assert data["windows"]["metrics"] == [
+        c for c in win.columns if c not in ("contig", "start", "end", "pos")
+    ]
+    assert data["windows"]["pos"] == win["pos"].tolist()
+    assert data["windows"]["contig"] == [["chr1", "chr2"].index(c) for c in win["contig"]]
+    for metric in data["windows"]["metrics"]:
+        assert data["windows"]["values"][metric] == pytest.approx(nulls(win[metric]))
+    snps = pd.read_csv(out.snps, sep="\t")
+    assert data["snps"]["pool"] == snps["pool"].tolist()
+    assert data["snps"]["values"]["mapq_female"] == pytest.approx(nulls(snps["mapq_female"]))
+    fst = pd.read_csv(out.fst_sites, sep="\t")
+    assert data["fst_sites"]["pos"] == fst["pos"].tolist()
+    assert data["fst_sites"]["values"]["fst"] == pytest.approx(fst["fst"].tolist())
+    assert (data["fst_sites"]["n_total"], data["fst_sites"]["n_kept"]) == (len(fst), len(fst))
+
+
+def snp_tables(tmp_path: Path, contig: str = "c") -> tuple[Path, Path]:
+    snps = tmp_path / "snps.tsv"
+    snps.write_text(
+        "contig\tpos\tn_alleles\tpool\tallele\tfreq_female\tfreq_male\tmapq_female\tmapq_male\n"
+        + "".join(f"{contig}\t{p}\t2\tfemale\tT\t0.5\t1\t60\tNA\n" for p in range(1, 11))
+    )
+    fst = tmp_path / "fst.tsv"
+    fst.write_text(
+        "contig\tpos\tn_alleles\tfst\tmapq_female\tmapq_male\n"
+        + "".join(f"{contig}\t{p}\t2\t{p / 100}\t60\t60\n" for p in range(1, 11))
+    )
+    return snps, fst
+
+
+@needs_r
+def test_dashboard_row_limit(tmp_path):
+    windows = window_table(tmp_path / "windows.tsv", {"c": 5000})
+    snps, fst = snp_tables(tmp_path)
+    output = tmp_path / "d.html"
+    render_dashboard(windows, snps, fst, {"c": (0, 5000)}, output, max_rows=3)
+    data = dashboard_data(output)
+    assert data["windows"]["n_kept"] == data["windows"]["n_total"] == 5  # never limited
+    assert (data["fst_sites"]["n_total"], data["fst_sites"]["n_kept"]) == (10, 3)
+    assert data["fst_sites"]["pos"] == [8, 9, 10]  # the highest Fst, in position order
+    assert (data["snps"]["n_total"], data["snps"]["n_kept"]) == (10, 3)
+    assert data["snps"]["pos"][0] == 1 and data["snps"]["pos"][-1] == 10  # evenly spaced
+
+
+@needs_r
+def test_dashboard_contig_names_stay_data(tmp_path):
+    name = 'a</script><script>alert("x")</script>&T'
+    windows = window_table(tmp_path / "windows.tsv", {name: 5000})
+    snps, fst = snp_tables(tmp_path, name)
+    output = tmp_path / "d.html"
+    render_dashboard(windows, snps, fst, {name: (0, 5000)}, output)
+    assert "<script>alert" not in output.read_text(encoding="utf-8")
+    assert dashboard_data(output)["contigs"]["name"] == [name]
+
+
+@needs_r
+def test_dashboard_reads_alleles_and_names_as_text(tmp_path):
+    windows = window_table(tmp_path / "windows.tsv", {"T": 5000})  # would read as TRUE
+    snps, fst = snp_tables(tmp_path, "T")
+    output = tmp_path / "d.html"
+    render_dashboard(windows, snps, fst, {"T": (0, 5000)}, output)
+    data = dashboard_data(output)
+    assert data["contigs"]["name"] == ["T"]
+    assert data["snps"]["contig"][0] == 0
+
+
+@needs_r
+def test_dashboard_with_empty_snp_tables(bams, pool_vcf, tmp_path):
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, region="chr1:13-19")
+    assert out.dashboard is not None
+    data = dashboard_data(out.dashboard)
+    assert data["contigs"]["name"] == ["chr1"]
+    assert data["contigs"]["start"] == [12] and data["contigs"]["end"] == [19]
+    assert data["snps"]["n_total"] == 0 and data["snps"]["pos"] == []
+    assert data["fst_sites"]["n_total"] == 0
+
+
+@needs_r
+def test_dashboard_with_everything_masked(bams, pool_vcf, tmp_path):
+    bed = tmp_path / "mask.bed"
+    bed.write_text("chr1\t0\t50\nchr2\t0\t30\n")
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, mask=bed)
+    assert out.dashboard is not None
+    data = dashboard_data(out.dashboard)
+    assert all(v is None for v in data["windows"]["values"]["fst"])

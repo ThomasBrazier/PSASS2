@@ -17,8 +17,9 @@ uv run pytest
 
 Dependencies: pysam, scikit-allel, scikit-learn, numpy, pandas.
 
-The figures are drawn in R and need `Rscript` on the `PATH`, with the packages ggplot2, patchwork,
-sgtr and circlize. Without them, `pypsass` stops at startup unless run with `--no-plot`. To install
+The figures and dashboard are made in R and need `Rscript` on the `PATH`, with the packages ggplot2,
+patchwork, sgtr, circlize, plotly and jsonlite. Without them, `pypsass` stops at startup unless run with
+`--no-plot`. To install
 them with [micromamba](https://mamba.readthedocs.io) or conda:
 
 ```bash
@@ -59,7 +60,7 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 | `--min-fst` | 0.1 | minimum per-site Fst written to `fst_sites.tsv` |
 | `--min-map-quality` | 0 | minimum mapping quality of the reads used for depth and MAPQ |
 | `--figure-contigs` | 10 | number of contigs with their own figure (0 for none) |
-| `--no-plot` | | skip the figures (no R needed) |
+| `--no-plot` | | skip the figures and dashboard (no R needed) |
 
 ## Outputs (in the output directory)
 
@@ -81,6 +82,7 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 
 `n_alleles` is the number of alleles of the site in the VCF (REF + ALTs; 2 for a biallelic SNP).
 - `figure/`: the figures (see [Figures](#figures)).
+- `dashboard.html`: the interactive dashboard (see [Dashboard](#dashboard)).
 - `qc_report.txt`: tab-separated read counts per pool (`uniquely_mapped multi_mapped unmapped total`)
   and mean depth per contig (`contig bases masked_bases female_mean_depth male_mean_depth`).
 
@@ -126,6 +128,23 @@ fig = readRDS("figure/circos.rds")
 fig$tracks[[1]]$metrics[[1]]$colors = "darkgreen"
 fig$draw(fig$tracks, "circos.jpeg", size_mm = 180, res = 300)  # needs sgtr; writes a JPEG
 ```
+
+## Dashboard
+
+`dashboard.html` opens with a double-click and needs no R, server or internet, so it can also be sent as a
+file. It is generated from R and holds its data and plotly.js. It is not a Shiny app, since Shiny needs a
+running R server.
+
+- **Contigs:** search, tick one, several or all, or use `only` to show one. All and None apply to the
+  contigs that the search shows.
+- **Region:** drag on any panel to zoom, and double-click or use Reset to undo. With one selected contig,
+  Start and End set an exact region (1-based).
+- **Metrics:** tick the columns of `windows.tsv`, `pool_specific_snps.tsv` and `fst_sites.tsv` to show,
+  with one panel each. Missing values are gaps.
+
+`windows.tsv` is always complete. Each SNP table holds at most 200,000 rows (`fst_sites.tsv`: the highest
+Fst; `pool_specific_snps.tsv`: evenly spaced rows), and the page says how many are left out. Values are
+rounded to 6 significant digits, so use the TSV files for exact values.
 
 ## Method
 

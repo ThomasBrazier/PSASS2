@@ -1,4 +1,4 @@
-"""Publication figures, drawn in R (ggplot2 and sgtr) from the window table."""
+"""Publication figures and the interactive dashboard, made in R from the result tables."""
 
 from __future__ import annotations
 
@@ -13,16 +13,18 @@ from .counts import InputError
 
 log = logging.getLogger("pypsass")
 
-R_PACKAGES = ("ggplot2", "patchwork", "sgtr", "circlize")
-_SCRIPT = Path(__file__).parent / "R" / "figures.R"
-_HELP = "see the README for installing them, or use --no-plot to skip the figures"
+R_PACKAGES = ("ggplot2", "patchwork", "sgtr", "circlize", "plotly", "jsonlite")
+DASHBOARD_MAX_ROWS = 200_000  # per SNP table
+_FIGURES_SCRIPT = Path(__file__).parent / "R" / "figures.R"
+_DASHBOARD_SCRIPT = Path(__file__).parent / "R" / "dashboard.R"
+_HELP = "see the README for installing them, or use --no-plot to skip the figures and dashboard"
 _STDERR_LINES = 20
 
 
 def _rscript() -> str:
     path = shutil.which("Rscript")
     if path is None:
-        raise InputError(f"Rscript not found: the figures need R and {_packages()}; {_HELP}")
+        raise InputError(f"Rscript not found: pypsass needs R and {_packages()}; {_HELP}")
     return path
 
 
@@ -42,7 +44,7 @@ def _stderr_tail(result: subprocess.CompletedProcess[str]) -> str:
 
 
 def check_r() -> None:
-    """Require R, the R packages and JPEG support, so a long run cannot end without figures."""
+    """Require R, the R packages and JPEG support, so a long run cannot end without its figures."""
     names = ", ".join(f'"{name}"' for name in R_PACKAGES)
     code = (
         f"missing = Filter(function(p) !requireNamespace(p, quietly = TRUE), c({names})); "
@@ -55,7 +57,12 @@ def check_r() -> None:
     missing = result.stdout.split("\n")
     missing = [name for name in missing if name.strip()]
     if missing:
-        raise InputError(f"missing for the figures: {', '.join(missing)}; {_HELP}")
+        raise InputError(f"missing for the figures and dashboard: {', '.join(missing)}; {_HELP}")
+
+
+def _write_contigs(path: Path, bounds: Mapping[str, tuple[int, int]]) -> None:
+    rows = [f"{name}\t{lo}\t{hi}" for name, (lo, hi) in bounds.items()]
+    path.write_text("\n".join(["contig\tstart\tend", *rows]) + "\n")
 
 
 def render_figures(
@@ -69,13 +76,12 @@ def render_figures(
     log.info("drawing the figures")
     with tempfile.TemporaryDirectory() as tmp:
         contigs_tsv = Path(tmp) / "contigs.tsv"
-        rows = [f"{name}\t{lo}\t{hi}" for name, (lo, hi) in bounds.items()]
-        contigs_tsv.write_text("\n".join(["contig\tstart\tend", *rows]) + "\n")
+        _write_contigs(contigs_tsv, bounds)
         result = _run(
             [
                 _rscript(),
                 "--vanilla",
-                str(_SCRIPT),
+                str(_FIGURES_SCRIPT),
                 str(windows_tsv),
                 str(contigs_tsv),
                 str(figure_dir),
@@ -87,4 +93,37 @@ def render_figures(
         raise InputError(
             f"drawing the figures failed (the result tables were written; --no-plot skips the "
             f"figures):\n{_stderr_tail(result)}"
+        )
+
+
+def render_dashboard(
+    windows_tsv: Path,
+    snps_tsv: Path,
+    fst_tsv: Path,
+    bounds: Mapping[str, tuple[int, int]],
+    output: Path,
+    max_rows: int = DASHBOARD_MAX_ROWS,
+) -> None:
+    """Write the interactive dashboard, one HTML file holding its data and code."""
+    log.info("building the dashboard")
+    with tempfile.TemporaryDirectory() as tmp:
+        contigs_tsv = Path(tmp) / "contigs.tsv"
+        _write_contigs(contigs_tsv, bounds)
+        result = _run(
+            [
+                _rscript(),
+                "--vanilla",
+                str(_DASHBOARD_SCRIPT),
+                str(windows_tsv),
+                str(snps_tsv),
+                str(fst_tsv),
+                str(contigs_tsv),
+                str(output),
+                str(max_rows),
+            ]
+        )
+    if result.returncode != 0:
+        raise InputError(
+            f"building the dashboard failed (the result tables were written; --no-plot skips the "
+            f"figures and dashboard):\n{_stderr_tail(result)}"
         )

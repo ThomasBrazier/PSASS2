@@ -20,7 +20,7 @@ from .bam import (
     read_mapq,
 )
 from .counts import ContigCounts, InputError
-from .figures import check_r, render_figures
+from .figures import check_r, render_dashboard, render_figures
 from .mask import BedMask
 from .vcf import read_vcf_counts, vcf_contigs
 
@@ -390,6 +390,7 @@ class Outputs:
     snps: Path
     fst_sites: Path
     figures: Path | None
+    dashboard: Path | None
     qc: Path
 
 
@@ -567,6 +568,7 @@ def run_analysis(
         snps=output_dir / "pool_specific_snps.tsv",
         fst_sites=output_dir / "fst_sites.tsv",
         figures=output_dir / "figure" if plot else None,
+        dashboard=output_dir / "dashboard.html" if plot else None,
         qc=output_dir / "qc_report.txt",
     )
     win.to_csv(out.windows, sep="\t", index=False, float_format="%.6g", na_rep="NA")
@@ -579,4 +581,6 @@ def run_analysis(
         if region:
             log.info("--region: no circular genome figure")
         render_figures(out.windows, bounds, out.figures, params.figure_contigs, not region)
+    if out.dashboard is not None:
+        render_dashboard(out.windows, out.snps, out.fst_sites, bounds, out.dashboard)
     return out
