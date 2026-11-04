@@ -6,7 +6,7 @@ pyPSASS compares a female pool and a male pool and looks for sex-linked regions.
 `pypsass`, runs the whole analysis** (there are no subcommands):
 
 - allele counts and frequencies come from the **VCF** (`AD` field, one sample per pool);
-- read depth comes from the two **BAM** files, and is used only for depth ratios and the plot.
+- read depth comes from the two **BAM** files, and is used only for depth ratios and the figures.
 
 ## Setup
 
@@ -15,7 +15,16 @@ uv sync
 uv run pytest
 ```
 
-Dependencies: pysam, scikit-allel, scikit-learn, numpy, pandas, matplotlib.
+Dependencies: pysam, scikit-allel, scikit-learn, numpy, pandas.
+
+The figures are drawn in R and need `Rscript` on the `PATH`, with the packages ggplot2, patchwork,
+sgtr and circlize. Without them, `pypsass` stops at startup unless run with `--no-plot`. To install
+them with [micromamba](https://mamba.readthedocs.io) or conda:
+
+```bash
+micromamba create -f environment-figures.yml
+micromamba activate pypsass-figures
+```
 
 ## Usage
 
@@ -49,7 +58,8 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 | `--freq-hom`, `--range-hom` | 1, 0.05 | frequency (± range) of that allele in the other pool |
 | `--min-fst` | 0.1 | minimum per-site Fst written to `fst_sites.tsv` |
 | `--min-map-quality` | 0 | minimum mapping quality for depth |
-| `--no-plot` | | skip the PNG |
+| `--figure-contigs` | 10 | number of contigs with their own figure (0 for none) |
+| `--no-plot` | | skip the figures (no R needed) |
 
 ## Outputs (in the output directory)
 
@@ -66,7 +76,7 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 - `fst_sites.tsv`: `contig pos n_alleles fst` for sites with Fst ≥ `--min-fst`.
 
 `n_alleles` is the number of alleles of the site in the VCF (REF + ALTs; 2 for a biallelic SNP).
-- `windows.png`: window Fst, pool-specific SNP counts and depth ratio along the genome.
+- `figure/`: the figures (see [Figures](#figures)).
 - `qc_report.txt`: tab-separated read counts per pool (`uniquely_mapped multi_mapped unmapped total`)
   and mean depth per contig (`contig bases masked_bases female_mean_depth male_mean_depth`).
 
@@ -76,6 +86,42 @@ mapped read is multi-mapped if its `NH` tag is above 1 or, without that tag, if 
 is 0. Read counts ignore `--mask`. Mean depth is over the analysed, unmasked bases of each contig
 (the region, if given) with the same filters as the depth columns of `windows.tsv`, including
 `--min-map-quality` (`NA` for a fully masked contig).
+
+## Figures
+
+Each figure is a JPEG (180 mm wide, 300 dpi) with an RDS file of the same name, to change it later.
+
+| File in `figure/` | Content |
+|---|---|
+| `manhattan` | male SNPs, female SNPs, Fst and log2 depth ratio along the genome |
+| `diversity` | π and mean heterozygosity of each pool along the genome |
+| `circos` | the same tracks as `manhattan` in a circular plot made with [sgtr](https://github.com/SexGenomicsToolkit/sgtr) (not with `--region`) |
+| `contigs/<contig>` | the `manhattan` panels along one contig, for the `--figure-contigs` contigs with the highest window count of pool-specific SNPs (`female_snps + male_snps`) |
+
+For display, Fst is clipped to 0-1 and the log2 depth ratio to ±3. Windows without a value, such as
+masked ones, are gaps. Contigs follow the BAM header order. In the genome-wide figures, labels are
+skipped where they would overlap. In `circos`, contigs below 1% of the genome, or beyond the 24
+largest, are pooled into one `Other` sector. Characters of contig names unsafe in file names become
+`_`. A later run in the same directory overwrites figures but does not remove other files of
+`figure/contigs/`.
+
+`manhattan`, `diversity` and the contig figures are ggplot2/patchwork objects:
+
+```r
+library(ggplot2); library(patchwork)
+p = readRDS("figure/manhattan.rds")
+p = p & theme(text = element_text(size = 10))  # `&` changes all panels, p[[3]] selects one
+ggsave("manhattan.jpeg", p, width = 180, height = 170, units = "mm", dpi = 300)
+```
+
+sgtr draws with base graphics and returns no plot object, so `circos.rds` holds the `data`, the
+`tracks`, and a `draw` function:
+
+```r
+fig = readRDS("figure/circos.rds")
+fig$tracks[[1]]$metrics[[1]]$colors = "darkgreen"
+fig$draw(fig$tracks, "circos.jpeg", size_mm = 180, res = 300)  # needs sgtr; writes a JPEG
+```
 
 ## Method
 

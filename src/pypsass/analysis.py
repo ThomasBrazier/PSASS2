@@ -12,6 +12,7 @@ import pandas as pd
 
 from .bam import ReadCounts, contig_lengths, count_reads, parse_region, read_depth
 from .counts import ContigCounts, InputError
+from .figures import check_r, render_figures
 from .mask import BedMask
 from .vcf import read_vcf_counts, vcf_contigs
 
@@ -31,6 +32,7 @@ class Params:
     range_hom: float = 0.05
     min_fst: float = 0.1
     min_map_quality: int = 0
+    figure_contigs: int = 10
 
     def __post_init__(self) -> None:
         if self.min_depth < 2:
@@ -50,6 +52,8 @@ class Params:
                 raise InputError(f"--{name.replace('_', '-')} must be between 0 and 1")
         if self.min_map_quality < 0:
             raise InputError("--min-map-quality must not be negative")
+        if self.figure_contigs < 0:
+            raise InputError("--figure-contigs must not be negative")
 
 
 @dataclass
@@ -298,7 +302,7 @@ class Outputs:
     windows: Path
     snps: Path
     fst_sites: Path
-    plot: Path | None
+    figures: Path | None
     qc: Path
 
 
@@ -396,6 +400,8 @@ def run_analysis(
     mask: Path | None = None,
 ) -> Outputs:
     """Run the whole analysis: allele statistics from the VCF, read depth from the BAMs."""
+    if plot:
+        check_r()
     lengths = contig_lengths(female_bam)
     if lengths != contig_lengths(male_bam):
         raise InputError("female and male BAM files have different reference sequences")
@@ -465,17 +471,17 @@ def run_analysis(
         windows=output_dir / "windows.tsv",
         snps=output_dir / "pool_specific_snps.tsv",
         fst_sites=output_dir / "fst_sites.tsv",
-        plot=output_dir / "windows.png" if plot else None,
+        figures=output_dir / "figure" if plot else None,
         qc=output_dir / "qc_report.txt",
     )
     win.to_csv(out.windows, sep="\t", index=False, float_format="%.6g", na_rep="NA")
     snp_df.to_csv(out.snps, sep="\t", index=False, float_format="%.6g")
     fst_df.to_csv(out.fst_sites, sep="\t", index=False, float_format="%.6g")
-    if out.plot is not None:
-        from .plot import plot_windows
-
-        plot_windows(win, {c: lengths[c] for c in bounds}, out.plot)
     log.info("counting reads for the QC report")
     reads = {"female": count_reads(female_bam), "male": count_reads(male_bam)}
     write_qc_report(out.qc, reads, pd.DataFrame(depths), region, mask)
+    if out.figures is not None:
+        if region:
+            log.info("--region: no circular genome figure")
+        render_figures(out.windows, bounds, out.figures, params.figure_contigs, not region)
     return out

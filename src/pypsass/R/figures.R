@@ -1,0 +1,353 @@
+# Figures of a pypsass run: a JPEG and an RDS per figure (see the README for reusing the RDS files).
+#
+# Usage: Rscript figures.R windows.tsv contigs.tsv figure_dir top_contigs circular(0|1)
+# contigs.tsv has the analysed contigs in display order: contig, start, end (0-based, half-open).
+
+suppressPackageStartupMessages({
+  library(ggplot2)
+  library(patchwork)
+})
+
+if (capabilities("cairo")) options(bitmapType = "cairo") # no X11 needed
+
+FEMALE = c(dark = "#D55E00", light = "#F0A97A")
+MALE = c(dark = "#0072B2", light = "#7FB8D8")
+NEUTRAL = c(dark = "#222222", light = "#9A9A9A")
+GUIDE = "#6B6B6B"
+BAND = "#F3F3F3"
+
+WIDTH_MM = 180
+DPI = 300
+JPEG_QUALITY = 95
+MAX_LABELLED_CONTIGS = 30
+MIN_LABEL_GAP = 0.03 # fraction of the genome between contig labels, so that they never overlap
+MAX_RATIO = 3 # log2 depth ratios are squished to +/- this value
+
+FST_LABEL = expression(F[ST])
+RATIO_LABEL = expression(log[2] ~ "depth ratio (F/M)")
+PI_LABEL = expression("Nucleotide diversity" ~ (pi))
+DISPLAY_NOTE = paste0("FST clipped to 0-1 for display; log2 depth ratio limited to +/-", MAX_RATIO,
+                       ".")
+
+theme_pypsass = function() {
+  theme_classic(base_size = 8) +
+    theme(
+      plot.background = element_rect(fill = "white", colour = NA),
+      panel.grid.major.y = element_line(colour = "#E3E3E3", linewidth = 0.25),
+      axis.line = element_line(linewidth = 0.3),
+      axis.ticks = element_line(linewidth = 0.3),
+      legend.position = "none",
+      plot.tag = element_text(size = 9, face = "bold"),
+      plot.caption = element_text(size = 6, colour = GUIDE)
+    )
+}
+
+save_jpeg = function(plot, path, height_mm) {
+  ggsave(path, plot, device = "jpeg", width = WIDTH_MM, height = height_mm, units = "mm",
+         dpi = DPI, quality = JPEG_QUALITY, bg = "white")
+}
+
+save_figure = function(plot, stem, height_mm) {
+  save_jpeg(plot, paste0(stem, ".jpeg"), height_mm)
+  saveRDS(plot, paste0(stem, ".rds"))
+}
+
+# Display values, with the raw window table reduced to what the figures draw.
+prepare_windows = function(windows, contigs) {
+  windows$contig = as.character(windows$contig)
+  windows$fst_plot = pmin(pmax(windows$fst, 0), 1)
+  windows$ratio_plot = pmin(pmax(windows$depth_ratio_log2, -MAX_RATIO), MAX_RATIO)
+  windows[windows$contig %in% contigs$contig, ]
+}
+
+# Cumulative genome coordinates, in Mb, and each contig's alternating shade.
+genome_layout = function(contigs) {
+  contigs$span = contigs$end - contigs$start
+  contigs$offset = c(0, head(cumsum(contigs$span), -1))
+  contigs$shade = ifelse(seq_len(nrow(contigs)) %% 2 == 1, "dark", "light")
+  contigs$mid_mb = (contigs$offset + contigs$span / 2) / 1e6
+  contigs$xmin_mb = contigs$offset / 1e6
+  contigs$xmax_mb = (contigs$offset + contigs$span) / 1e6
+  contigs
+}
+
+add_genome_coordinates = function(windows, layout) {
+  i = match(windows$contig, layout$contig)
+  windows$x = (windows$pos - layout$start[i] + layout$offset[i]) / 1e6
+  windows$shade = layout$shade[i]
+  windows
+}
+
+# Contigs to label, from the left, skipping those too close to the previous label.
+labelled_contigs = function(layout) {
+  min_gap = MIN_LABEL_GAP * max(layout$xmax_mb)
+  labelled = integer(0)
+  for (i in seq_len(nrow(layout))) {
+    if (length(labelled) == MAX_LABELLED_CONTIGS) break
+    if (length(labelled) == 0 || layout$mid_mb[i] - layout$mid_mb[tail(labelled, 1)] >= min_gap) {
+      labelled = c(labelled, i)
+    }
+  }
+  labelled
+}
+
+genome_x_scale = function(layout, show_labels) {
+  labelled = labelled_contigs(layout)
+  scale_x_continuous(
+    breaks = if (show_labels) layout$mid_mb[labelled] else NULL,
+    labels = if (show_labels) layout$contig[labelled] else NULL,
+    limits = c(0, max(layout$xmax_mb)),
+    expand = c(0, 0),
+    name = if (show_labels) "Contig" else NULL
+  )
+}
+
+genome_panel = function(data, y, label, palette, y_scale, layout, show_x) {
+  ggplot(data, aes(x = .data$x, y = .data[[y]], colour = .data$shade)) +
+    geom_point(size = 0.25, stroke = 0, alpha = 0.8, shape = 16, na.rm = TRUE) +
+    scale_colour_manual(values = palette) +
+    y_scale +
+    genome_x_scale(layout, show_x) +
+    labs(y = label) +
+    theme_pypsass() +
+    theme(
+      axis.text.x = if (show_x) element_text(angle = 45, hjust = 1) else element_blank(),
+      axis.ticks.x = if (show_x) element_line(linewidth = 0.3) else element_blank()
+    )
+}
+
+snp_scale = function(max_snps) {
+  scale_y_continuous(limits = c(0, max(1, max_snps)), expand = expansion(mult = c(0.02, 0.05)))
+}
+
+fst_scale = function() scale_y_continuous(limits = c(0, 1), expand = expansion(mult = 0.02))
+
+ratio_scale = function(ratio) {
+  largest = suppressWarnings(max(abs(ratio), na.rm = TRUE))
+  limit = if (is.finite(largest) && largest > 0) min(MAX_RATIO, largest) else 1
+  scale_y_continuous(limits = c(-limit, limit), expand = expansion(mult = 0.05))
+}
+
+max_snps = function(data) {
+  suppressWarnings(max(data$male_snps, data$female_snps, na.rm = TRUE))
+}
+
+ratio_guide = function() geom_hline(yintercept = 0, colour = GUIDE, linewidth = 0.25)
+
+stack_panels = function(panels, heights, caption = NULL) {
+  wrap_plots(panels, ncol = 1) +
+    plot_layout(heights = heights) +
+    plot_annotation(tag_levels = "A", caption = caption,
+                    theme = theme(plot.caption = element_text(size = 6, colour = GUIDE)))
+}
+
+manhattan_figure = function(data, layout) {
+  snps = snp_scale(max_snps(data))
+  stack_panels(
+    list(
+      genome_panel(data, "male_snps", "Male SNPs", MALE, snps, layout, FALSE),
+      genome_panel(data, "female_snps", "Female SNPs", FEMALE, snps, layout, FALSE),
+      genome_panel(data, "fst_plot", FST_LABEL, NEUTRAL, fst_scale(), layout, FALSE),
+      genome_panel(data, "ratio_plot", RATIO_LABEL, NEUTRAL, ratio_scale(data$ratio_plot),
+                   layout, TRUE) + ratio_guide()
+    ),
+    c(1, 1, 1, 1.25),
+    DISPLAY_NOTE
+  )
+}
+
+contig_panel = function(data, y, label, colour, y_scale, x_name) {
+  ggplot(data, aes(x = .data$x, y = .data[[y]])) +
+    geom_line(colour = colour, linewidth = 0.3, na.rm = TRUE) +
+    geom_point(colour = colour, size = 0.35, stroke = 0, shape = 16, na.rm = TRUE) +
+    y_scale +
+    scale_x_continuous(expand = expansion(mult = 0.01)) +
+    labs(x = x_name, y = label) +
+    theme_pypsass()
+}
+
+contig_figure = function(data, contig) {
+  span = diff(range(c(data$start, data$end)))
+  unit = if (span < 1e6) 1e3 else 1e6
+  data$x = data$pos / unit
+  x_name = paste0(contig, " position (", if (unit == 1e3) "kb" else "Mb", ")")
+  snps = snp_scale(max_snps(data))
+  no_x = theme(axis.title.x = element_blank(), axis.text.x = element_blank(),
+                axis.ticks.x = element_blank())
+  stack_panels(
+    list(
+      contig_panel(data, "male_snps", "Male SNPs", MALE[["dark"]], snps, x_name) + no_x,
+      contig_panel(data, "female_snps", "Female SNPs", FEMALE[["dark"]], snps, x_name) +
+        no_x,
+      contig_panel(data, "fst_plot", FST_LABEL, NEUTRAL[["dark"]], fst_scale(), x_name) + no_x,
+      contig_panel(data, "ratio_plot", RATIO_LABEL, NEUTRAL[["dark"]],
+                   ratio_scale(data$ratio_plot), x_name) + ratio_guide()
+    ),
+    c(1, 1, 1, 1.1),
+    DISPLAY_NOTE
+  )
+}
+
+diversity_panel = function(data, columns, label, layout, show_x) {
+  long = rbind(
+    data.frame(x = data$x, value = data[[columns[["female"]]]], pool = "Female"),
+    data.frame(x = data$x, value = data[[columns[["male"]]]], pool = "Male")
+  )
+  long$pool = factor(long$pool, levels = c("Female", "Male"))
+  bands = layout[layout$shade == "light", c("xmin_mb", "xmax_mb")]
+  ggplot(long, aes(x = .data$x, y = .data$value, colour = .data$pool)) +
+    geom_rect(data = bands, inherit.aes = FALSE, fill = BAND,
+              aes(xmin = .data$xmin_mb, xmax = .data$xmax_mb, ymin = -Inf, ymax = Inf)) +
+    geom_point(size = 0.25, stroke = 0, alpha = 0.6, shape = 16, na.rm = TRUE) +
+    scale_colour_manual(values = c(Female = FEMALE[["dark"]], Male = MALE[["dark"]]), name = NULL,
+                        guide = guide_legend(override.aes = list(size = 1.5, alpha = 1))) +
+    scale_y_continuous(expand = expansion(mult = c(0.02, 0.05))) +
+    genome_x_scale(layout, show_x) +
+    labs(y = label) +
+    theme_pypsass() +
+    theme(
+      axis.text.x = if (show_x) element_text(angle = 45, hjust = 1) else element_blank(),
+      axis.ticks.x = if (show_x) element_line(linewidth = 0.3) else element_blank()
+    )
+}
+
+diversity_figure = function(data, layout) {
+  stack_panels(
+    list(
+      diversity_panel(data, c(female = "pi_female", male = "pi_male"), PI_LABEL, layout, FALSE),
+      diversity_panel(data, c(female = "avg_het_female", male = "avg_het_male"),
+                      "Mean heterozygosity", layout, TRUE)
+    ),
+    c(1, 1.2)
+  ) + plot_layout(guides = "collect") & theme(legend.position = "bottom")
+}
+
+# --- circular plot (sgtr) ---
+
+MAX_CIRCOS_SECTORS = 24
+MIN_SECTOR_FRACTION = 0.01
+
+# sgtr's own pooling of unplaced contigs fails on current R ("cannot xtfrm data frames"). Its
+# chromosome map avoids that code: small contigs are pooled here, and every sector is mapped.
+circos_data = function(windows, layout) {
+  by_size = layout$contig[order(-layout$span)]
+  large = layout$span >= MIN_SECTOR_FRACTION * sum(layout$span)
+  kept = intersect(head(by_size, MAX_CIRCOS_SECTORS), layout$contig[large])
+  if (length(kept) == 0) kept = by_size[1]
+  pooled = layout[!layout$contig %in% kept, ]
+  other = "Other"
+  while (other %in% kept) other = paste0(other, "_")
+  offsets = setNames(c(0, head(cumsum(pooled$span), -1)), pooled$contig)
+  spans = setNames(layout$span, layout$contig)
+  in_pool = windows$contig %in% pooled$contig
+  position = windows$pos - layout$start[match(windows$contig, layout$contig)]
+  position[in_pool] = position[in_pool] + offsets[windows$contig[in_pool]]
+  length_of = spans[windows$contig]
+  length_of[in_pool] = sum(pooled$span)
+  data.frame(
+    Contig = ifelse(in_pool, other, windows$contig),
+    Position = position,
+    Length = unname(length_of),
+    Fst = windows$fst_plot,
+    Snps_females = windows$female_snps,
+    Snps_males = windows$male_snps,
+    Depth_ratio = windows$ratio_plot
+  )
+}
+
+circos_tracks = function(data) {
+  snps = c(0, max(1, suppressWarnings(max(data$Snps_females, data$Snps_males, na.rm = TRUE))))
+  list(
+    sgtr::single_metric_track("Fst", label = "Fst", colors = NEUTRAL[["dark"]], ylim = c(0, 1)),
+    sgtr::single_metric_track("Snps_females", label = "F SNPs", colors = FEMALE[["dark"]],
+                              ylim = snps),
+    sgtr::single_metric_track("Snps_males", label = "M SNPs", colors = MALE[["dark"]], ylim = snps),
+    sgtr::single_metric_track("Depth_ratio", label = "Depth", colors = NEUTRAL[["dark"]],
+                              ylim = c(-MAX_RATIO, MAX_RATIO))
+  )
+}
+
+# The RDS holds the data, the tracks and a function drawing them, since sgtr draws with base
+# graphics and returns no plot object.
+circos_figure = function(data) {
+  force(data)
+  list(
+    data = data,
+    tracks = circos_tracks(data),
+    draw = function(tracks, output_file, size_mm = 180, res = 300, pointsize = 4,
+                    point_size = 0.15) {
+      table_file = tempfile(fileext = ".tsv")
+      map_file = tempfile(fileext = ".tsv")
+      on.exit(unlink(c(table_file, map_file)), add = TRUE)
+      writeLines("#source:pypsass", table_file)
+      suppressWarnings(utils::write.table(data, table_file, sep = "\t", quote = FALSE,
+                                          row.names = FALSE, na = "NA", append = TRUE))
+      sectors = unique(data$Contig)
+      utils::write.table(data.frame(sectors, sectors), map_file, sep = "\t", quote = FALSE,
+                         row.names = FALSE, col.names = FALSE)
+      grDevices::jpeg(output_file, width = size_mm, height = size_mm, units = "mm", res = res,
+                      quality = 95, pointsize = pointsize)
+      on.exit(grDevices::dev.off(), add = TRUE, after = FALSE)
+      suppressWarnings(sgtr::plot_circos(table_file, tracks, chromosomes_file = map_file,
+                                         default_point_size = point_size))
+      invisible(output_file)
+    }
+  )
+}
+
+save_circos = function(windows, layout, stem) {
+  figure = circos_figure(circos_data(windows, layout))
+  figure$draw(figure$tracks, paste0(stem, ".jpeg"))
+  saveRDS(figure, paste0(stem, ".rds"))
+}
+
+# --- selection of the per-contig figures ---
+
+top_contigs = function(windows, layout, n) {
+  score = tapply(windows$female_snps + windows$male_snps, windows$contig, max, na.rm = TRUE)
+  score = as.numeric(score[layout$contig])
+  score[is.na(score)] = 0
+  head(layout$contig[order(-score, -layout$span)], n)
+}
+
+contig_file_names = function(contigs) {
+  make.unique(gsub("[^A-Za-z0-9._-]", "_", contigs), sep = "_")
+}
+
+main = function(args) {
+  if (length(args) != 5) {
+    stop("usage: figures.R windows.tsv contigs.tsv figure_dir top_contigs circular(0|1)")
+  }
+  contigs = read.delim(args[2], colClasses = c(contig = "character"))
+  windows = read.delim(args[1], na.strings = "NA", colClasses = c(contig = "character"))
+  figure_dir = args[3]
+  n_top = as.integer(args[4])
+  circular = args[5] == "1"
+
+  dir.create(figure_dir, recursive = TRUE, showWarnings = FALSE)
+  layout = genome_layout(contigs)
+  windows = prepare_windows(windows, contigs)
+  genome = add_genome_coordinates(windows, layout)
+  drawn = genome[, c("contig", "x", "shade", "male_snps", "female_snps", "fst_plot", "ratio_plot",
+                      "pi_female", "pi_male", "avg_het_female", "avg_het_male")]
+
+  manhattan = drawn[, c("x", "shade", "male_snps", "female_snps", "fst_plot", "ratio_plot")]
+  save_figure(manhattan_figure(manhattan, layout), file.path(figure_dir, "manhattan"), 170)
+  diversity = drawn[, c("x", "pi_female", "pi_male", "avg_het_female", "avg_het_male")]
+  save_figure(diversity_figure(diversity, layout), file.path(figure_dir, "diversity"), 125)
+  if (circular) save_circos(windows, layout, file.path(figure_dir, "circos"))
+
+  selected = top_contigs(windows, layout, n_top)
+  if (length(selected) > 0) {
+    contig_dir = file.path(figure_dir, "contigs")
+    dir.create(contig_dir, showWarnings = FALSE)
+    stems = file.path(contig_dir, contig_file_names(selected))
+    for (i in seq_along(selected)) {
+      own = windows[windows$contig == selected[i],
+                     c("start", "end", "pos", "male_snps", "female_snps", "fst_plot", "ratio_plot")]
+      save_figure(contig_figure(own, selected[i]), stems[i], 150)
+    }
+  }
+}
+
+main(commandArgs(trailingOnly = TRUE))

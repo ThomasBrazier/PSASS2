@@ -1,0 +1,10 @@
+# R dependencies of the pypsass figures.
+name: pypsass-figures
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - r-base
+  - r-ggplot2
+  - r-patchwork
+  - r-sgtr

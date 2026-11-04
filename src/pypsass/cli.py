@@ -19,7 +19,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="pypsass",
         description="Pooled sequencing analysis for sex signal: allele statistics from a VCF, "
-        "read depth from the BAM files, window summaries and a plot.",
+        "read depth from the BAM files, window summaries and figures.",
     )
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     g = p.add_argument_group("inputs")
@@ -37,7 +37,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     o = p.add_argument_group("output")
     o.add_argument("-o", "--output-dir", type=Path, default=Path("pypsass_out"))
-    o.add_argument("--no-plot", action="store_true", help="skip the PNG plot")
+    o.add_argument("--no-plot", action="store_true", help="skip the figures (no R needed)")
+    o.add_argument(
+        "--figure-contigs",
+        type=int,
+        default=D.figure_contigs,
+        help="number of contigs with their own figure, those with the most pool-specific SNPs "
+        "in a window (default: %(default)s; 0 for none)",
+    )
 
     a = p.add_argument_group("analysis")
     a.add_argument(
@@ -71,6 +78,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             range_hom=args.range_hom,
             min_fst=args.min_fst,
             min_map_quality=args.min_map_quality,
+            figure_contigs=args.figure_contigs,
         )
         out = run_analysis(
             args.vcf,
@@ -88,7 +96,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except InputError as exc:
         print(f"pypsass: error: {exc}", file=sys.stderr)
         return 1
-    for path in (out.windows, out.snps, out.fst_sites, out.plot, out.qc):
+    for path in (out.windows, out.snps, out.fst_sites, out.qc, out.figures):
         if path is not None:
             print(f"pypsass: wrote {path}", file=sys.stderr)
     return 0

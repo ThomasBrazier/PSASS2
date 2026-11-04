@@ -142,7 +142,7 @@ def test_run_analysis_nucleotide_diversity(bams, pool_vcf, tmp_path):
 
 
 def test_run_analysis(bams, pool_vcf, tmp_path):
-    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "out", SMALL)
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "out", SMALL, plot=False)
     win = pd.read_csv(out.windows, sep="\t").set_index("contig")
     assert win.loc["chr1", "depth_female"] == pytest.approx(20 / 50)
     assert win.loc["chr1", "depth_male"] == 1
@@ -159,7 +159,6 @@ def test_run_analysis(bams, pool_vcf, tmp_path):
     assert fst["pos"].tolist() == [5, 8, 30, 3]
     assert fst["n_alleles"].tolist() == [2, 2, 3, 2]
     assert snps["n_alleles"].tolist() == [2, 2, 3]
-    assert out.plot is not None and out.plot.stat().st_size > 0
 
 
 def test_run_analysis_region(bams, pool_vcf, tmp_path):
@@ -169,7 +168,7 @@ def test_run_analysis_region(bams, pool_vcf, tmp_path):
     win = pd.read_csv(out.windows, sep="\t")
     assert win["contig"].unique().tolist() == ["chr1"]
     assert win["end"].tolist() == [10]
-    assert out.plot is None
+    assert out.figures is None
 
 
 def test_mismatched_references(bams, pool_vcf, tmp_path, monkeypatch):
@@ -178,7 +177,7 @@ def test_mismatched_references(bams, pool_vcf, tmp_path, monkeypatch):
     monkeypatch.setattr(c, "CONTIGS", {"chrX": 10})
     other = make_bam(tmp_path / "other.bam", [("chrX", 0, "A", 60)])
     with pytest.raises(InputError, match="different reference"):
-        run_analysis(pool_vcf, "F", "M", bams[0], other, tmp_path / "o", SMALL)
+        run_analysis(pool_vcf, "F", "M", bams[0], other, tmp_path / "o", SMALL, plot=False)
 
 
 def test_cli(bams, pool_vcf, tmp_path, capsys):
@@ -191,7 +190,7 @@ def test_cli(bams, pool_vcf, tmp_path, capsys):
         ]
     )  # fmt: skip
     assert rc == 0
-    assert (out / "windows.tsv").exists() and not (out / "windows.png").exists()
+    assert (out / "windows.tsv").exists() and not (out / "figure").exists()
     assert (out / "qc_report.txt").exists()
     assert "wrote" in capsys.readouterr().err
 
@@ -201,6 +200,7 @@ def test_cli_error(bams, pool_vcf, tmp_path, capsys):
         [
             "--vcf", str(pool_vcf), "--female-sample", "F", "--male-sample", "zz",
             "--female-bam", str(bams[0]), "--male-bam", str(bams[1]), "-o", str(tmp_path),
+            "--no-plot",
         ]
     )  # fmt: skip
     assert rc == 1
@@ -216,7 +216,9 @@ def test_vcf_three_alts(three_alt_vcf):
 
 def test_region_beyond_contig(bams, pool_vcf, tmp_path):
     with pytest.raises(InputError, match="beyond"):
-        run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, region="chr1:500-600")
+        run_analysis(
+            pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, region="chr1:500-600", plot=False
+        )
 
 
 def test_no_snps_still_gives_windows(bams, pool_vcf, tmp_path, caplog):
@@ -255,7 +257,7 @@ def test_contig_names_with_colon(bams, pool_vcf, tmp_path, monkeypatch):
     f = make_bam(tmp_path / "f.bam", [("chr:1", 0, "A", 60)])
     m = make_bam(tmp_path / "m.bam", [("chr:1", 0, "A", 60)])
     with pytest.raises(InputError, match="contain ':'"):
-        run_analysis(pool_vcf, "F", "M", f, m, tmp_path / "o", SMALL)
+        run_analysis(pool_vcf, "F", "M", f, m, tmp_path / "o", SMALL, plot=False)
 
 
 def test_check_same_contigs():
@@ -276,7 +278,7 @@ def test_run_rejects_vcf_with_other_contig_names(bams, tmp_path):
     vcf = tmp_path / "renamed.vcf"
     vcf.write_text(POOL_VCF.replace("chr", ""))
     with pytest.raises(InputError, match="contig names differ"):
-        run_analysis(vcf, "F", "M", *bams, tmp_path / "o", SMALL)
+        run_analysis(vcf, "F", "M", *bams, tmp_path / "o", SMALL, plot=False)
 
 
 def test_run_rejects_headerless_vcf_with_unknown_contig(bams, tmp_path):
@@ -286,7 +288,7 @@ def test_run_rejects_headerless_vcf_with_unknown_contig(bams, tmp_path):
     vcf = tmp_path / "nohdr.vcf"
     vcf.write_text(text.replace("chr2", "chrZ") + "\n")
     with pytest.raises(InputError, match="not found in the BAM"):
-        run_analysis(vcf, "F", "M", *bams, tmp_path / "o", SMALL)
+        run_analysis(vcf, "F", "M", *bams, tmp_path / "o", SMALL, plot=False)
 
 
 def test_strict_biallelic_vcf(pool_vcf):
@@ -457,8 +459,7 @@ def test_window_frame_fully_masked_window():
 
 def test_run_analysis_mask(bams, pool_vcf, tmp_path):
     bed = write_bed(tmp_path, "chr1\t0\t10\nchr2\t0\t30\n")  # chr2 is fully masked
-    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, mask=bed)
-    assert out.plot is not None and out.plot.stat().st_size > 0
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, plot=False, mask=bed)
     snps = pd.read_csv(out.snps, sep="\t")
     assert snps[["pos", "pool", "allele"]].values.tolist() == [[30, "female", "G"]]
     fst = pd.read_csv(out.fst_sites, sep="\t")
