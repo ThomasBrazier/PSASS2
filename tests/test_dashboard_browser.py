@@ -186,14 +186,43 @@ def test_region_boxes(page):
     page.page.fill("#region-end", "20000")
     page.page.click("#region-apply")
     page.settle()
-    assert page.x_range() == [10_000, 20_000]
+    assert page.x_range() == [10_000.5, 20_000.5]
     page.page.fill("#region-start", "30000")
     page.page.click("#region-apply")
     assert "error" in page.page.get_attribute("#region-note", "class")
-    assert page.x_range() == [10_000, 20_000]
+    assert page.x_range() == [10_000.5, 20_000.5]
     page.page.click("#region-reset")
     page.settle()
     assert page.x_range() == [0, 50_000]
+
+
+def test_region_is_exactly_the_positions_asked(page):
+    page.only("Chr1")
+    page.page.fill("#region-start", "1000")
+    page.page.fill("#region-end", "1000")  # one base is a valid region
+    page.page.click("#region-apply")
+    page.settle()
+    low, high = page.x_range()
+    assert low < 1000 < high
+    assert page.page.input_value("#region-start") == "1000"
+    assert page.page.input_value("#region-end") == "1000"
+    page.page.fill("#region-end", "2000")
+    page.page.click("#region-apply")
+    page.settle()
+    low, high = page.x_range()
+    assert 999 < low <= 1000 and 2000 <= high < 2001  # no neighbouring position is drawn
+    assert page.page.input_value("#region-start") == "1000"
+    assert page.page.input_value("#region-end") == "2000"
+
+
+def test_panning_off_the_contig_leaves_consistent_boxes(page):
+    page.only("Chr1")
+    page.page.evaluate(
+        "Plotly.relayout('plot', {'xaxis.range[0]': 60000, 'xaxis.range[1]': 70000})"
+    )
+    page.settle()
+    assert page.page.input_value("#region-start") == ""
+    assert page.page.input_value("#region-end") == ""
 
 
 def test_drag_and_double_click_zoom(page):
@@ -298,4 +327,22 @@ def test_page_that_cannot_load_says_so(browser, dashboard, tmp_path):
     opened = Page(browser, broken)
     opened.page.wait_for_selector("#message:not([hidden])")
     assert opened.page.inner_text("#message").startswith("The dashboard could not load")
+    opened.page.close()
+
+
+def test_contig_bands_are_limited(browser, tmp_path):
+    lengths = {f"s{i}": 2000 for i in range(401)}
+    windows = window_table(tmp_path / "windows.tsv", lengths)
+    snps, fst = snp_tables(tmp_path, "s0")
+    output = tmp_path / "d.html"
+    render_dashboard(windows, snps, fst, {n: (0, ln) for n, ln in lengths.items()}, output)
+    opened = Page(browser, output).ready()
+    assert opened.plot("g.layout.shapes.length") == 0  # too many contigs to shade
+    opened.page.click("#contigs-none")
+    opened.page.fill("#contig-search", "s1")
+    opened.page.click("#contigs-all")
+    opened.settle()
+    assert opened.count() == 111
+    assert opened.plot("g.layout.shapes.length") == 55  # shaded again with fewer contigs
+    assert opened.errors == []
     opened.page.close()

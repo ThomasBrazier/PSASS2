@@ -1,10 +1,11 @@
 # Interactive dashboard of a pypsass run: one HTML file with its data, needing no server or internet.
 #
 # Usage: Rscript dashboard.R windows.tsv pool_specific_snps.tsv fst_sites.tsv contigs.tsv output.html
-#        max_rows max_windows assets_dir
+#        n_windows n_snps n_fst assets_dir
+# The tables hold the rows to show; n_* are the rows of the full tables, which the page states.
 # contigs.tsv has the analysed contigs in display order: contig, start, end (0-based, half-open).
-# dashboard.js and dashboard.css, in assets_dir, are inlined with plotly.js. Anything printed is a
-# notice for the user. The output only appears once complete.
+# dashboard.js and dashboard.css, in assets_dir, are inlined with plotly.js. The output only appears
+# once complete.
 
 COORDINATES = c("contig", "start", "end", "pos")
 DEFAULT_METRICS = c("fst", "shared_axis_var", "female_snps", "male_snps", "depth_ratio_log2")
@@ -22,26 +23,15 @@ read_table = function(path, text_columns) {
   table
 }
 
-# Sorted indices of the rows kept: the highest values of `by`, or evenly spaced rows without it.
-kept_rows = function(n, max_rows, by = NULL) {
-  if (n <= max_rows) return(seq_len(n))
-  if (is.null(by)) return(unique(round(seq(1, n, length.out = max_rows))))
-  sort(head(order(by, decreasing = TRUE, na.last = TRUE), max_rows))
-}
-
-encode_table = function(table, name, contigs, metrics, kept, extra = list()) {
-  rows = table[kept, , drop = FALSE]
+encode_table = function(rows, name, contigs, metrics, total, extra = list()) {
   contig = match(rows$contig, contigs) - 1L
   if (anyNA(contig)) {
     stop(name, " has contigs missing from the analysed ones: ",
          paste(head(unique(rows$contig[is.na(contig)]), 5), collapse = ", "))
   }
-  if (nrow(rows) < nrow(table)) {
-    cat(sprintf("%s: the dashboard shows %d of %d rows\n", name, nrow(rows), nrow(table)))
-  }
   c(
     list(
-      n_total = jsonlite::unbox(nrow(table)),
+      n_total = jsonlite::unbox(total),
       n_kept = jsonlite::unbox(nrow(rows)),
       contig = contig,
       pos = as.integer(rows$pos),
@@ -55,18 +45,17 @@ encode_table = function(table, name, contigs, metrics, kept, extra = list()) {
 read_text = function(path) readChar(path, file.size(path), useBytes = TRUE)
 
 main = function(args) {
-  if (length(args) != 8) {
-    stop("usage: dashboard.R windows.tsv snps.tsv fst.tsv contigs.tsv output.html max_rows ",
-         "max_windows assets_dir")
+  if (length(args) != 9) {
+    stop("usage: dashboard.R windows.tsv snps.tsv fst.tsv contigs.tsv output.html n_windows ",
+         "n_snps n_fst assets_dir")
   }
   windows = read_table(args[1], "contig")
   snps = read_table(args[2], c("contig", "pool", "allele"))
   fst = read_table(args[3], "contig")
   contigs = read_table(args[4], "contig")
   output = args[5]
-  max_rows = as.integer(args[6])
-  max_windows = as.integer(args[7])
-  assets = args[8]
+  totals = as.integer(args[6:8]) # exact: decimal numbers are rounded in the JSON
+  assets = args[9]
 
   window_metrics = setdiff(names(windows), COORDINATES)
   data = list(
@@ -76,14 +65,12 @@ main = function(args) {
       end = as.integer(contigs$end)
     ),
     default_metrics = intersect(DEFAULT_METRICS, window_metrics),
-    windows = encode_table(windows, "windows.tsv", contigs$contig, window_metrics,
-                           kept_rows(nrow(windows), max_windows)),
+    windows = encode_table(windows, "windows.tsv", contigs$contig, window_metrics, totals[1]),
     snps = encode_table(snps, "pool_specific_snps.tsv", contigs$contig,
-                        intersect(SNP_METRICS, names(snps)), kept_rows(nrow(snps), max_rows),
+                        intersect(SNP_METRICS, names(snps)), totals[2],
                         extra = list(pool = "pool")),
     fst_sites = encode_table(fst, "fst_sites.tsv", contigs$contig,
-                             intersect(FST_METRICS, names(fst)),
-                             kept_rows(nrow(fst), max_rows, by = fst$fst))
+                             intersect(FST_METRICS, names(fst)), totals[3])
   )
   json = jsonlite::toJSON(data, na = "null", digits = I(6), auto_unbox = FALSE)
   # no "<" in the JSON means that no contig name can close the script element

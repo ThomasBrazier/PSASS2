@@ -10,6 +10,9 @@ import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
+
 from .counts import InputError
 
 log = logging.getLogger("pypsass")
@@ -21,6 +24,7 @@ _FIGURES_SCRIPT = Path(__file__).parent / "R" / "figures.R"
 _DASHBOARD_SCRIPT = Path(__file__).parent / "R" / "dashboard.R"
 _HELP = "see the README for installing them, or use --no-plot to skip the figures and dashboard"
 _STDERR_LINES = 20
+_CHUNK_ROWS = 100_000
 
 
 def _rscript() -> str:
@@ -101,6 +105,42 @@ def render_figures(
         )
 
 
+def _cap_table(
+    path: Path, directory: Path, max_rows: int, by: str | None = None
+) -> tuple[Path, int]:
+    """Return a table of at most ``max_rows`` rows, and the rows of the full one.
+
+    Keeps the highest values of ``by``, or evenly spaced rows. Reads by chunks, since these tables
+    can be far larger than what is kept, and leaves the kept rows' text untouched.
+    """
+    if by is not None:
+        scores = pd.read_csv(path, sep="\t", usecols=[by], dtype="float64")[by].to_numpy()
+        total = len(scores)
+    else:
+        chunks = pd.read_csv(
+            path, sep="\t", usecols=[0], dtype=str, keep_default_na=False, chunksize=_CHUNK_ROWS
+        )
+        total = sum(len(chunk) for chunk in chunks)
+    if total <= max_rows:
+        return path, total
+    keep = np.zeros(total, dtype=bool)
+    if by is not None:
+        keep[np.argsort(-scores, kind="stable")[:max_rows]] = True
+    else:
+        keep[np.linspace(0, total - 1, max_rows).round().astype(np.int64)] = True
+    output = directory / path.name
+    log.warning("%s: the dashboard shows %d of %d rows", path.name, keep.sum(), total)
+    start, header = 0, True
+    for chunk in pd.read_csv(
+        path, sep="\t", dtype=str, keep_default_na=False, chunksize=_CHUNK_ROWS
+    ):
+        selected = chunk[keep[start : start + len(chunk)]]
+        selected.to_csv(output, sep="\t", index=False, header=header, mode="w" if header else "a")
+        start += len(chunk)
+        header = False
+    return output, total
+
+
 def render_dashboard(
     windows_tsv: Path,
     snps_tsv: Path,
@@ -113,20 +153,25 @@ def render_dashboard(
     """Write the interactive dashboard, one HTML file holding its data and code."""
     log.info("building the dashboard")
     with tempfile.TemporaryDirectory() as tmp:
-        contigs_tsv = Path(tmp) / "contigs.tsv"
+        directory = Path(tmp)
+        contigs_tsv = directory / "contigs.tsv"
         _write_contigs(contigs_tsv, bounds)
+        windows, n_windows = _cap_table(windows_tsv, directory, max_windows)
+        snps, n_snps = _cap_table(snps_tsv, directory, max_rows)
+        fst, n_fst = _cap_table(fst_tsv, directory, max_rows, by="fst")
         result = _run(
             [
                 _rscript(),
                 "--vanilla",
                 str(_DASHBOARD_SCRIPT),
-                str(windows_tsv),
-                str(snps_tsv),
-                str(fst_tsv),
+                str(windows),
+                str(snps),
+                str(fst),
                 str(contigs_tsv),
                 str(output),
-                str(max_rows),
-                str(max_windows),
+                str(n_windows),
+                str(n_snps),
+                str(n_fst),
                 str(_DASHBOARD_SCRIPT.parent),
             ]
         )
@@ -135,5 +180,3 @@ def render_dashboard(
             f"building the dashboard failed (the result tables were written; --no-plot skips the "
             f"figures and dashboard):\n{_stderr_tail(result)}"
         )
-    for notice in result.stdout.splitlines():
-        log.warning("%s", notice)

@@ -577,10 +577,20 @@ def run_analysis(
     log.info("counting reads for the QC report")
     reads = {"female": count_reads(female_bam), "male": count_reads(male_bam)}
     write_qc_report(out.qc, reads, pd.DataFrame(depths), region, mask)
+    # independent outputs: a failure of one must not cost the other
+    failures = []
     if out.figures is not None:
         if region:
             log.info("--region: no circular genome figure")
-        render_figures(out.windows, bounds, out.figures, params.figure_contigs, not region)
+        try:
+            render_figures(out.windows, bounds, out.figures, params.figure_contigs, not region)
+        except InputError as exc:
+            failures.append(str(exc))
     if out.dashboard is not None:
-        render_dashboard(out.windows, out.snps, out.fst_sites, bounds, out.dashboard)
+        try:
+            render_dashboard(out.windows, out.snps, out.fst_sites, bounds, out.dashboard)
+        except InputError as exc:
+            failures.append(str(exc))
+    if failures:
+        raise InputError("\n".join(failures))
     return out

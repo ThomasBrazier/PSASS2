@@ -87,10 +87,41 @@ def test_failing_dashboard_keeps_the_tables(bams, pool_vcf, tmp_path, monkeypatc
     assert (tmp_path / "o" / "windows.tsv").exists()
 
 
+def test_r_only_receives_the_rows_to_show(tmp_path, monkeypatch):
+    windows = window_table(tmp_path / "windows.tsv", {"c": 9000})
+    snps, fst = snp_tables(tmp_path)
+    count = tmp_path / "count.txt"
+    body = f"""n=0
+while IFS= read -r line; do n=$((n+1)); done < "$5"
+echo "$n" > "{count}" """
+    calls = fake_rscript(tmp_path, monkeypatch, body)
+    render_dashboard(windows, snps, fst, {"c": (0, 9000)}, tmp_path / "d.html", max_rows=3)
+    assert count.read_text().strip() == "4"  # the header and the 3 rows kept, of 10
+    assert " 9 10 10 " in calls.read_text()  # R is told the rows of the full tables
+
+
 def test_no_plot_has_no_dashboard(bams, pool_vcf, tmp_path):
     out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, plot=False)
     assert out.dashboard is None
     assert not (tmp_path / "o" / "dashboard.html").exists()
+
+
+def test_failing_figures_still_build_the_dashboard(bams, pool_vcf, tmp_path, monkeypatch):
+    body = 'case "$*" in *figures.R*) echo figure-boom >&2; exit 1;; esac'
+    calls = fake_rscript(tmp_path, monkeypatch, body)
+    with pytest.raises(InputError, match="figure-boom"):
+        run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL)
+    assert "dashboard.R" in calls.read_text().splitlines()[-1]
+
+
+def test_both_failures_are_reported(bams, pool_vcf, tmp_path, monkeypatch):
+    body = """case "$*" in
+*figures.R*) echo figure-boom >&2; exit 1;;
+*dashboard.R*) echo dashboard-boom >&2; exit 1;;
+esac"""
+    fake_rscript(tmp_path, monkeypatch, body)
+    with pytest.raises(InputError, match="(?s)figure-boom.*dashboard-boom"):
+        run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL)
 
 
 def test_failing_figures_keep_the_tables(bams, pool_vcf, tmp_path, monkeypatch):
@@ -333,6 +364,29 @@ def test_dashboard_windows_limit(tmp_path, caplog):
     assert (data["n_total"], data["n_kept"]) == (9, 3)
     assert data["pos"][0] == 500 and data["pos"][-1] == 8500  # evenly spaced, with both ends
     assert "windows.tsv: the dashboard shows 3 of 9 rows" in caplog.text
+
+
+@needs_r
+def test_dashboard_states_exact_row_totals(tmp_path):
+    windows = window_table(tmp_path / "windows.tsv", {"c": 5000})
+    snps, fst = snp_tables(tmp_path)
+    contigs = tmp_path / "contigs.tsv"
+    contigs.write_text("contig\tstart\tend\nc\t0\t5000\n")
+    output = tmp_path / "d.html"
+    script = figures_module._DASHBOARD_SCRIPT
+    result = subprocess.run(
+        [
+            shutil.which("Rscript"), "--vanilla", str(script), str(windows), str(snps), str(fst),
+            str(contigs), str(output), "1058962", "2345678", "12345678", str(script.parent),
+        ],
+        capture_output=True,
+        text=True,
+    )  # fmt: skip
+    assert result.returncode == 0, result.stderr
+    data = dashboard_data(output)
+    assert data["windows"]["n_total"] == 1058962
+    assert data["snps"]["n_total"] == 2345678
+    assert data["fst_sites"]["n_total"] == 12345678
 
 
 @needs_r

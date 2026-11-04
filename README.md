@@ -138,14 +138,16 @@ running R server.
 - **Contigs:** search, tick one, several or all, or use `only` to show one. All and None apply to the
   contigs that the search shows.
 - **Region:** drag on any panel to zoom, and double-click or use Reset to undo. With one selected contig,
-  Start and End set an exact region (1-based).
+  Start and End set an exact region (1-based, both included).
+- **Many contigs:** above 200 selected contigs, they are no longer shaded alternately, to keep the page
+  responsive.
 - **Metrics:** tick the columns of `windows.tsv`, `pool_specific_snps.tsv` and `fst_sites.tsv` to show,
   with one panel each. Missing values are gaps.
 
 To keep the page loadable, it holds at most 1,000,000 windows (evenly spaced) and 200,000 rows of each SNP
 table (`fst_sites.tsv`: the highest Fst; `pool_specific_snps.tsv`: evenly spaced). The page and the run's
-log say when rows are left out; evenly spaced windows can miss a narrow peak, so check the TSV files in
-that case, or use a coarser `--output-resolution`. Values are rounded to 6 significant digits, so use the TSV
+log say when rows are left out. Evenly spaced windows can miss a narrow peak, so in that case check the TSV
+files or use a coarser `--output-resolution`. Values are rounded to 6 significant digits, so use the TSV
 files for exact values.
 
 The tests of the page's controls need a browser, and skip without one:

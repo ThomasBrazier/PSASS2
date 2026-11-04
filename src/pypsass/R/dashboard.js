@@ -19,6 +19,7 @@
   const PANEL_HEIGHT = 170;
   const MAX_TICKS = 30;
   const MIN_TICK_GAP = 0.03; // fraction of the x axis between contig labels
+  const MAX_BANDS_CONTIGS = 200; // above this, shading every other contig makes each redraw slow
 
   const data = JSON.parse(document.getElementById("data").textContent);
   const element = (id) => document.getElementById(id);
@@ -60,25 +61,39 @@
     return [0, contigs.reduce((sum, i) => sum + spanOf(i), 0)];
   }
 
-  function points(table, metric, contigs, offsets, keep) {
+  // The x positions and hover labels of a table, shared by its panels until the contigs change.
+  let coordinateCache = new Map();
+
+  function coordinates(key, pool, contigs, offsets) {
+    const cacheKey = key + ":" + pool;
+    if (coordinateCache.has(cacheKey)) return coordinateCache.get(cacheKey);
+    const table = data[key];
     const x = [];
-    const y = [];
     const text = [];
-    const values = table.values[metric];
+    const rows = [];
     for (const contig of contigs) {
       const name = plotlyText(data.contigs.name[contig]);
       for (const row of table.rowsByContig[contig]) {
-        if (keep && !keep(row)) continue;
+        if (pool && table.pool[row] !== pool) continue;
+        rows.push(row);
         x.push(table.pos[row] + offsets.get(contig));
-        y.push(values[row]); // null stays null: a gap, never 0
         text.push(name + ":" + number.format(table.pos[row]));
       }
       // no line between two contigs
+      rows.push(-1);
       x.push(null);
-      y.push(null);
       text.push("");
     }
-    return { x, y, text };
+    const result = { x, text, rows };
+    coordinateCache.set(cacheKey, result);
+    return result;
+  }
+
+  function points(key, pool, metric, contigs, offsets) {
+    const { x, text, rows } = coordinates(key, pool, contigs, offsets);
+    const values = data[key].values[metric];
+    // null stays null: a gap, never 0
+    return { x, text, y: rows.map((row) => (row < 0 ? null : values[row])) };
   }
 
   function trace(values, axis, color, name, mode) {
@@ -105,23 +120,21 @@
   }
 
   function tracesOf(key, metric, axis, contigs, offsets, seenPools) {
-    const table = data[key];
     if (key === "windows") {
       const mode = contigs.length === 1 ? "lines+markers" : "markers";
-      return [trace(points(table, metric, contigs, offsets), axis, windowColor(metric), "", mode)];
+      return [trace(points(key, "", metric, contigs, offsets), axis, windowColor(metric), "", mode)];
     }
     if (key === "snps") {
       return ["female", "male"].map((pool) => {
-        const keep = (row) => table.pool[row] === pool;
         const label = pool[0].toUpperCase() + pool.slice(1) + "-specific";
-        const t = trace(points(table, metric, contigs, offsets, keep), axis, COLORS[pool], label, "markers");
+        const t = trace(points(key, pool, metric, contigs, offsets), axis, COLORS[pool], label, "markers");
         t.legendgroup = pool;
         t.showlegend = !seenPools.has(pool);
         seenPools.add(pool);
         return t;
       });
     }
-    return [trace(points(table, metric, contigs, offsets), axis, COLORS.ink, "", "markers")];
+    return [trace(points(key, "", metric, contigs, offsets), axis, COLORS.ink, "", "markers")];
   }
 
   function contigAxis(contigs, offsets) {
@@ -144,7 +157,7 @@
   }
 
   function contigBands(contigs, offsets) {
-    if (contigs.length === 1) return [];
+    if (contigs.length === 1 || contigs.length > MAX_BANDS_CONTIGS) return [];
     return contigs
       .filter((_, rank) => rank % 2 === 1)
       .map((i) => ({
@@ -242,9 +255,12 @@
       note.textContent = "Drag on a panel to zoom. Exact positions need one selected contig.";
       return;
     }
+    // x is the 1-based position, so the region holds the whole positions in the x range
     const [lo, hi] = state.range || fullRange(contigs);
-    element("region-start").value = Math.max(Math.round(lo), data.contigs.start[contigs[0]]) + 1;
-    element("region-end").value = Math.min(Math.round(hi), data.contigs.end[contigs[0]]);
+    const start = Math.max(Math.ceil(lo), data.contigs.start[contigs[0]] + 1);
+    const end = Math.min(Math.floor(hi), data.contigs.end[contigs[0]]);
+    element("region-start").value = start <= end ? start : ""; // empty off the contig
+    element("region-end").value = start <= end ? end : "";
     note.textContent = "";
   }
 
@@ -255,13 +271,14 @@
     const end = Number(element("region-end").value);
     const lo = data.contigs.start[contigs[0]] + 1;
     const hi = data.contigs.end[contigs[0]];
-    if (!Number.isInteger(start) || !Number.isInteger(end) || start < lo || end > hi || start >= end) {
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < lo || end > hi || start > end) {
       const note = element("region-note");
-      note.textContent = `Enter whole numbers with start below end, from ${number.format(lo)} to ${number.format(hi)}.`;
+      note.textContent = `Enter whole numbers with start not above end, from ${number.format(lo)} to ${number.format(hi)}.`;
       note.classList.add("error");
       return;
     }
-    state.range = [start - 1, end];
+    // half a base beyond each end: all of the region's positions, and no others
+    state.range = [start - 0.5, end + 0.5];
     render();
   }
 
@@ -302,6 +319,7 @@
   function setContigs(next) {
     state.contigs = next;
     state.range = null;
+    coordinateCache = new Map();
     contigRows.forEach(({ box }, i) => { box.checked = state.contigs.has(i); });
     updateContigCount();
     render();
