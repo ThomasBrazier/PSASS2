@@ -64,6 +64,8 @@ class SiteStats:
     fst: np.ndarray  # per-site Fst, nan where undefined
     hw: np.ndarray  # within-pool diversity, nan where the site is not usable
     hb: np.ndarray  # between-pool diversity, nan where the site is not usable
+    het_f: np.ndarray  # unbiased heterozygosity of the female pool, nan below min depth
+    het_m: np.ndarray  # same for the male pool (each pool's depth is tested on its own)
     female_specific: np.ndarray  # bool: some allele is specific to the female pool
     male_specific: np.ndarray
     spec: dict[tuple[str, int], np.ndarray]  # (pool, allele column) -> bool mask
@@ -86,12 +88,17 @@ def site_stats(counts: ContigCounts, p: Params) -> SiteStats:
     nf = c.female_depth.astype(float)
     nm = c.male_depth.astype(float)
     ok = (nf >= p.min_depth) & (nm >= p.min_depth)
+
+    def pool_het(allele_counts: np.ndarray, depth: np.ndarray) -> np.ndarray:
+        freq = allele_counts / depth[:, None]
+        het = (1 - (freq**2).sum(axis=1)) * depth / (depth - 1)
+        return np.where(depth >= p.min_depth, het, np.nan)
+
     with np.errstate(divide="ignore", invalid="ignore"):
+        het_f, het_m = pool_het(c.female, nf), pool_het(c.male, nm)
         pf = np.where(ok[:, None], c.female / nf[:, None], np.nan)
         pm = np.where(ok[:, None], c.male / nm[:, None], np.nan)
-        hw_f = (1 - (pf**2).sum(axis=1)) * nf / (nf - 1)
-        hw_m = (1 - (pm**2).sum(axis=1)) * nm / (nm - 1)
-        hw = (hw_f + hw_m) / 2
+        hw = (het_f + het_m) / 2
         hb = 1 - (pf * pm).sum(axis=1)
         usable = ok & (hb > 1e-9)
         fst = np.where(usable, 1 - hw / hb, np.nan)
@@ -129,6 +136,8 @@ def site_stats(counts: ContigCounts, p: Params) -> SiteStats:
         fst=fst,
         hw=np.where(usable, hw, np.nan),
         hb=np.where(usable, hb, np.nan),
+        het_f=het_f,
+        het_m=het_m,
         female_specific=any_specific("female"),
         male_specific=any_specific("male"),
         spec=spec,
@@ -190,33 +199,57 @@ def window_frame(
     """Sliding windows of ``window_size`` every ``output_resolution`` bp over ``[lo, hi)``.
 
     ``depth_f``/``depth_m`` are per-base depths over ``[lo, hi)``.
+
+    A pool's nucleotide diversity is its summed site heterozygosity divided by its callable
+    bases (read depth >= ``min_depth``), so bases without a VCF site count as invariant.
     """
     starts = np.arange(lo, hi, p.output_resolution)
     ends = np.minimum(starts + p.window_size, hi)
     if stats is None:
         pos0 = np.empty(0, dtype=np.int64)
         zeros = np.zeros(0)
-        hw, hb, nsite, sf, sm = zeros, zeros, zeros, zeros, zeros
+        hw, hb, nsite, sf, sm, het_f, het_m = (zeros,) * 7
     else:
         pos0 = stats.pos - 1
         # unusable sites (nan) contribute nothing to the window sums
         hw, hb = np.nan_to_num(stats.hw), np.nan_to_num(stats.hb)
         nsite = (hb > 0).astype(float)
         sf, sm = stats.female_specific.astype(float), stats.male_specific.astype(float)
+        het_f, het_m = stats.het_f, stats.het_m
     i, j = np.searchsorted(pos0, starts, "left"), np.searchsorted(pos0, ends, "left")
 
     def wsum(x: np.ndarray) -> np.ndarray:
         c = _cumsum0(x)
         return c[j] - c[i]
 
-    sum_hw, sum_hb = wsum(hw), wsum(hb)
+    sum_hw, sum_hb, n_sites = wsum(hw), wsum(hb), wsum(nsite)
     with np.errstate(divide="ignore", invalid="ignore"):
         fst = np.where(sum_hb > 0, 1 - sum_hw / sum_hb, np.nan)
+
+        def avg_het(het: np.ndarray) -> np.ndarray:
+            # over the usable sites only, so that both pools average over the same n_sites
+            total = wsum(np.where(hb > 0, np.nan_to_num(het), 0.0))
+            return np.where(n_sites > 0, total / n_sites, np.nan)
+
+        avg_het_f, avg_het_m = avg_het(het_f), avg_het(het_m)
     width = ends - starts
 
     def mean_depth(d: np.ndarray) -> np.ndarray:
         c = _cumsum0(d)
         return (c[ends - lo] - c[starts - lo]) / width
+
+    def diversity(depth: np.ndarray, het: np.ndarray) -> np.ndarray:
+        callable_bases = depth >= p.min_depth
+        c = _cumsum0(callable_bases)
+        n_callable = c[ends - lo] - c[starts - lo]
+        # numerator and denominator must cover the same bases: skip sites on uncallable ones
+        idx = pos0 - lo
+        inside = (idx >= 0) & (idx < len(depth))
+        counted = np.zeros(len(pos0), dtype=bool)
+        counted[inside] = callable_bases[idx[inside]]
+        total = wsum(np.where(counted, np.nan_to_num(het), 0.0))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.where(n_callable > 0, total / n_callable, np.nan)
 
     return pd.DataFrame(
         {
@@ -224,8 +257,12 @@ def window_frame(
             "start": starts + 1,
             "end": ends,
             "pos": (starts + ends + 1) // 2,
-            "n_sites": wsum(nsite).astype(int),
+            "n_sites": n_sites.astype(int),
             "fst": fst,
+            "avg_het_female": avg_het_f,
+            "avg_het_male": avg_het_m,
+            "pi_female": diversity(depth_f, het_f),
+            "pi_male": diversity(depth_m, het_m),
             "female_snps": wsum(sf).astype(int),
             "male_snps": wsum(sm).astype(int),
             "depth_female": mean_depth(depth_f),

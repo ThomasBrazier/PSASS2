@@ -95,7 +95,24 @@ def test_window_frame(pool_vcf):
     assert (row.n_sites, row.female_snps, row.male_snps) == (4, 2, 1)
     # Hw: 5/19 (pos 5, 8, 30) and 10/19 (pos 12); Hb: 0.5 at each of the 4 sites
     assert row.fst == pytest.approx(1 - (25 / 19) / 2)
+    # same 4 sites for both pools: pos 20 is below min depth in the female pool
+    assert row.avg_het_female == pytest.approx((30 / 19) / 4)  # 10/19 at pos 5, 12, 30
+    assert row.avg_het_male == pytest.approx((20 / 19) / 4)  # 10/19 at pos 8, 12
     assert (row.depth_female, row.depth_male) == (2, 1)
+
+
+def test_window_nucleotide_diversity(pool_vcf):
+    t = next(t for t in read_vcf_counts(pool_vcf, "F", "M") if t.contig == "chr1")
+    s = site_stats(t, Params())
+    depth_f = np.full(50, 20)
+    depth_f[40:] = 0  # 40 callable bases
+    depth_m = np.full(50, 20)
+    depth_m[11] = 0  # the site at pos 12 is not callable, 49 callable bases
+    row = window_frame("chr1", 0, 50, s, depth_f, depth_m, SMALL).iloc[0]
+    # female: 10/19 at pos 5, 12, 30; pos 20 is below min depth in this pool
+    assert row.pi_female == pytest.approx((30 / 19) / 40)
+    # male: 10/19 at pos 8, 20, although pos 20 is below min depth in the female pool
+    assert row.pi_male == pytest.approx((20 / 19) / 49)
 
 
 def test_sliding_windows():
@@ -104,6 +121,23 @@ def test_sliding_windows():
     assert w["start"].tolist() == [1, 31, 61, 91]
     assert w["end"].tolist() == [40, 70, 100, 100]
     assert w["n_sites"].tolist() == [0, 0, 0, 0]
+    assert w["avg_het_female"].isna().all() and w["avg_het_male"].isna().all()
+    assert w["pi_female"].isna().all() and w["pi_male"].isna().all()  # depth below min_depth
+
+
+def test_nucleotide_diversity_without_sites():
+    d = np.full(100, 20)
+    w = window_frame("c", 0, 100, None, d, d, Params(window_size=100, output_resolution=100))
+    assert w["pi_female"].tolist() == [0] and w["pi_male"].tolist() == [0]
+
+
+def test_run_analysis_nucleotide_diversity(bams, pool_vcf, tmp_path):
+    params = Params(min_depth=2, window_size=50, output_resolution=50)
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", params, plot=False)
+    row = pd.read_csv(out.windows, sep="\t").set_index("contig").loc["chr1"]
+    # female BAM depth is 2 on 10 bases only: sites at pos 5 (10/19) and 8 (0) are counted
+    assert row.pi_female == pytest.approx((10 / 19) / 10)
+    assert np.isnan(row.pi_male)  # male BAM depth is 1
 
 
 def test_run_analysis(bams, pool_vcf, tmp_path):

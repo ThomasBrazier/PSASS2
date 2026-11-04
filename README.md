@@ -52,9 +52,13 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 
 ## Outputs (in the output directory)
 
-- `windows.tsv`: one row per sliding window: `contig start end pos n_sites fst female_snps male_snps
-  depth_female depth_male rel_depth_female rel_depth_male depth_ratio_log2`. `pos` is the window
-  centre. Relative depth is the window depth divided by the pool's median window depth;
+- `windows.tsv`: one row per sliding window: `contig start end pos n_sites fst avg_het_female
+  avg_het_male pi_female pi_male female_snps male_snps depth_female depth_male rel_depth_female rel_depth_male depth_ratio_log2`. `pos` is the window
+  centre. `avg_het_female` / `avg_het_male` are each pool's mean unbiased heterozygosity
+  `(1 - Σp²)·n/(n-1)` over the window's `n_sites` usable sites, the same sites for both pools, not
+  per base pair (`NA` without usable sites). `pi_female` / `pi_male`
+  are each pool's nucleotide diversity per callable base (see Method; `NA` without callable
+  bases). Relative depth is the window depth divided by the pool's median window depth;
   `depth_ratio_log2` is `log2(rel_depth_female / rel_depth_male)` (`NA` when undefined).
 - `pool_specific_snps.tsv`: `contig pos n_alleles pool allele freq_female freq_male`.
 - `fst_sites.tsv`: `contig pos n_alleles fst` for sites with Fst ≥ `--min-fst`.
@@ -71,6 +75,13 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
   `p1·q2 + p2·q1` at biallelic sites). Window Fst is the ratio of sums
   `1 - ΣHw/ΣHb`, in the spirit of Karlsson et al. (2007). This is an approximation: values can differ
   slightly from the C implementation of PSASS.
+- Nucleotide diversity π of a pool in a window is `Σ (1 - Σp²)·n/(n-1) / L`, where `L` is the number
+  of the window's bases with BAM read depth ≥ `--min-depth` in that pool, and the outer sum runs over
+  VCF SNP sites on those bases with `AD` depth ≥ `--min-depth` in that pool (the other pool's depth
+  does not matter). Callable bases without a site count as invariant, so the VCF must contain all
+  the variable sites: SNPs filtered out upstream, or multiallelic sites dropped by
+  `--strict-biallelic`, lower π. `n` is the read depth, so read sampling is corrected but not the
+  finite number of individuals in the pool.
 - An allele is **specific to a pool** when it is at `--freq-het` ± `--range-het` in that pool and at
   `--freq-hom` ± `--range-hom` in the other one (REF and each ALT allele are tested; `allele` in `pool_specific_snps.tsv` is the specific allele itself,
   so a multiallelic site can give a row per allele). Window columns
