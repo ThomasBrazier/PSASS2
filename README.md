@@ -1,2 +1,70 @@
 # pyPSASS
-A python port of PSASS
+
+A Python port of [PSASS](https://github.com/SexGenomicsToolkit/PSASS) (pooled sequencing analysis for sex signal).
+
+pyPSASS compares a female pool and a male pool and looks for sex-linked regions. **A single command,
+`pypsass`, runs the whole analysis** (there are no subcommands):
+
+- allele counts and frequencies come from the **VCF** (`AD` field, one sample per pool);
+- read depth comes from the two **BAM** files, and is used only for depth ratios and the plot.
+
+## Setup
+
+```bash
+uv sync
+uv run pytest
+```
+
+Dependencies: pysam, scikit-allel, scikit-learn, numpy, pandas, matplotlib.
+
+## Usage
+
+```bash
+uv run pypsass \
+    --vcf pools.vcf.gz --female-sample FEMALES --male-sample MALES \
+    --female-bam females.bam --male-bam males.bam \
+    -o results/
+```
+
+Inputs: a VCF with an `AD` field containing both pool samples, and one coordinate-sorted, indexed BAM
+per pool (same reference as the VCF). Only SNPs are used. Multiallelic sites are analysed allele by
+allele (REF and every comma-separated ALT keep their own `AD` count).
+
+| Option | Default | Meaning |
+|---|---|---|
+| `-o`, `--output-dir` | `pypsass_out` | output directory |
+| `--region` | whole genome | restrict to `chr` or `chr:start-end` (1-based) |
+| `--min-depth` | 10 | minimum depth in **both** pools for a site to be used (at least 2) |
+| `--window-size` | 100000 | window size (bp) |
+| `--output-resolution` | 10000 | distance between window starts (bp) |
+| `--freq-het`, `--range-het` | 0.5, 0.15 | frequency (± range) of an allele in the pool that carries it heterozygously |
+| `--freq-hom`, `--range-hom` | 1, 0.05 | frequency (± range) of that allele in the other pool |
+| `--min-fst` | 0.1 | minimum per-site Fst written to `fst_sites.tsv` |
+| `--min-map-quality` | 0 | minimum mapping quality for depth |
+| `--no-plot` | | skip the PNG |
+
+## Outputs (in the output directory)
+
+- `windows.tsv`: one row per sliding window: `contig start end pos n_sites fst female_snps male_snps
+  depth_female depth_male rel_depth_female rel_depth_male depth_ratio_log2`. `pos` is the window
+  centre. Relative depth is the window depth divided by the pool's median window depth;
+  `depth_ratio_log2` is `log2(rel_depth_female / rel_depth_male)` (`NA` when undefined).
+- `pool_specific_snps.tsv`: `contig pos n_alleles pool allele freq_female freq_male`.
+- `fst_sites.tsv`: `contig pos n_alleles fst` for sites with Fst ≥ `--min-fst`.
+
+`n_alleles` is the number of alleles of the site in the VCF (REF + ALTs; 2 for a biallelic SNP).
+- `windows.png`: window Fst, pool-specific SNP counts and depth ratio along the genome.
+
+## Method
+
+- Per-site statistics only use sites with depth ≥ `--min-depth` in both pools.
+- Allele frequencies are `AD` count / total depth of the pool, for every allele of the site.
+- Per-site Fst is `1 - Hw/Hb`, with `Hw` the mean of the pools' unbiased heterozygosities
+  `(1 - Σp²)·n/(n-1)` and `Hb = 1 - Σ p1·p2` (sums over alleles; equal to `2pq·n/(n-1)` and
+  `p1·q2 + p2·q1` at biallelic sites). Window Fst is the ratio of sums
+  `1 - ΣHw/ΣHb`, in the spirit of Karlsson et al. (2007). This is an approximation: values can differ
+  slightly from the C implementation of PSASS.
+- An allele is **specific to a pool** when it is at `--freq-het` ± `--range-het` in that pool and at
+  `--freq-hom` ± `--range-hom` in the other one (REF and each ALT allele are tested; `allele` in `pool_specific_snps.tsv` is the specific allele itself,
+  so a multiallelic site can give a row per allele). Window columns
+  `female_snps` / `male_snps` count such sites.

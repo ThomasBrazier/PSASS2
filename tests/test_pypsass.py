@@ -1,0 +1,162 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from pypsass.analysis import Params, run_analysis, site_stats, window_frame
+from pypsass.bam import parse_region, read_depth
+from pypsass.cli import main
+from pypsass.counts import InputError
+from pypsass.vcf import read_vcf_counts
+
+from .conftest import make_bam
+
+SMALL = Params(window_size=50, output_resolution=50)
+
+
+def test_parse_region():
+    assert parse_region("chr1") == ("chr1", None, None)
+    assert parse_region("chr1:1-10") == ("chr1", 0, 10)
+    with pytest.raises(InputError):
+        parse_region("chr1:10-1")
+
+
+def test_read_depth(bams):
+    depth = read_depth(bams[0], "chr1", 0, 12)
+    assert depth.tolist() == [2] * 10 + [0, 0]
+    assert read_depth(bams[0], "chr1", 0, 12, min_mapq=10).tolist() == [1] * 10 + [0, 0]
+
+
+def test_read_depth_errors(bams, tmp_path):
+    with pytest.raises(InputError, match="not found"):
+        read_depth(tmp_path / "nope.bam", "chr1", 0, 5)
+    with pytest.raises(InputError, match="contig"):
+        read_depth(bams[0], "chrZ", 0, 5)
+
+
+def test_vcf_counts(vcf):
+    tables = {t.contig: t for t in read_vcf_counts(vcf, "F", "M")}
+    t = tables["chr1"]
+    assert t.pos.tolist() == [5, 8]  # indel dropped
+    assert t.ref.tolist() == ["A", "C"]
+    assert t.alt.tolist() == ["G", "T,A"]
+    np.testing.assert_array_equal(t.female, [[10, 0, 0], [3, 4, 5]])
+    np.testing.assert_array_equal(t.male, [[5, 5, 0], [0, 0, 12]])
+    np.testing.assert_array_equal(tables["chr2"].female[0], [0, 7, 0])
+
+
+def test_vcf_unknown_sample(vcf):
+    with pytest.raises(InputError):
+        list(read_vcf_counts(vcf, "F", "nope"))
+
+
+def test_site_stats(pool_vcf):
+    t = next(t for t in read_vcf_counts(pool_vcf, "F", "M") if t.contig == "chr1")
+    s = site_stats(t, Params())
+    # pos 5 and 8 are 20x/20x with one pool at 0.5; pos 12 is neutral; pos 20 is too shallow
+    assert s.fst[0] == pytest.approx(9 / 19)
+    assert s.fst[1] == pytest.approx(9 / 19)
+    assert s.fst[2] == pytest.approx(1 - (2 * 0.25 * 20 / 19) / 0.5)  # n=20 in both pools
+    assert np.isnan(s.fst[3])
+    # pos 30 is multiallelic (A>C,G): G is at 0.5 in females and 1 in males
+    assert s.fst[4] == pytest.approx(9 / 19)
+    assert s.female_specific.tolist() == [True, False, False, False, True]
+    assert s.male_specific.tolist() == [False, True, False, False, False]
+    assert s.n_alleles.tolist() == [2, 2, 2, 2, 3]
+    assert s.spec[("female", 2)].tolist() == [False, False, False, False, True]
+
+
+def test_fixed_difference_has_fst_one(pool_vcf):
+    t = next(t for t in read_vcf_counts(pool_vcf, "F", "M") if t.contig == "chr2")
+    s = site_stats(t, Params())
+    assert s.fst[0] == pytest.approx(1.0)
+    assert not s.female_specific.any() and not s.male_specific.any()
+
+
+def test_min_depth_validation():
+    with pytest.raises(InputError):
+        Params(min_depth=1)
+
+
+def test_window_frame(pool_vcf):
+    t = next(t for t in read_vcf_counts(pool_vcf, "F", "M") if t.contig == "chr1")
+    s = site_stats(t, Params())
+    w = window_frame("chr1", 0, 50, s, np.full(50, 2), np.ones(50), SMALL)
+    assert len(w) == 1
+    row = w.iloc[0]
+    assert (row.n_sites, row.female_snps, row.male_snps) == (4, 2, 1)
+    # Hw: 5/19 (pos 5, 8, 30) and 10/19 (pos 12); Hb: 0.5 at each of the 4 sites
+    assert row.fst == pytest.approx(1 - (25 / 19) / 2)
+    assert (row.depth_female, row.depth_male) == (2, 1)
+
+
+def test_sliding_windows():
+    d = np.ones(100)
+    w = window_frame("c", 0, 100, None, d, d, Params(window_size=40, output_resolution=30))
+    assert w["start"].tolist() == [1, 31, 61, 91]
+    assert w["end"].tolist() == [40, 70, 100, 100]
+    assert w["n_sites"].tolist() == [0, 0, 0, 0]
+
+
+def test_run_analysis(bams, pool_vcf, tmp_path):
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "out", SMALL)
+    win = pd.read_csv(out.windows, sep="\t").set_index("contig")
+    assert win.loc["chr1", "depth_female"] == pytest.approx(20 / 50)
+    assert win.loc["chr1", "depth_male"] == 1
+    # relative to the median window depth: female 0.2, male 1 -> (0.4 / 0.2) / 1 = 2
+    assert win.loc["chr1", "depth_ratio_log2"] == pytest.approx(1.0)
+    assert win.loc["chr2", "female_snps"] == 0
+    snps = pd.read_csv(out.snps, sep="\t")
+    assert snps[["pos", "pool", "allele"]].values.tolist() == [
+        [5, "female", "A"],
+        [8, "male", "C"],
+        [30, "female", "G"],
+    ]
+    fst = pd.read_csv(out.fst_sites, sep="\t")
+    assert fst["pos"].tolist() == [5, 8, 30, 3]
+    assert fst["n_alleles"].tolist() == [2, 2, 3, 2]
+    assert snps["n_alleles"].tolist() == [2, 2, 3]
+    assert out.plot is not None and out.plot.stat().st_size > 0
+
+
+def test_run_analysis_region(bams, pool_vcf, tmp_path):
+    out = run_analysis(
+        pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, region="chr1:1-10", plot=False
+    )
+    win = pd.read_csv(out.windows, sep="\t")
+    assert win["contig"].unique().tolist() == ["chr1"]
+    assert win["end"].tolist() == [10]
+    assert out.plot is None
+
+
+def test_mismatched_references(bams, pool_vcf, tmp_path, monkeypatch):
+    import tests.conftest as c
+
+    monkeypatch.setattr(c, "CONTIGS", {"chrX": 10})
+    other = make_bam(tmp_path / "other.bam", [("chrX", 0, "A", 60)])
+    with pytest.raises(InputError, match="different reference"):
+        run_analysis(pool_vcf, "F", "M", bams[0], other, tmp_path / "o", SMALL)
+
+
+def test_cli(bams, pool_vcf, tmp_path, capsys):
+    out = tmp_path / "res"
+    rc = main(
+        [
+            "--vcf", str(pool_vcf), "--female-sample", "F", "--male-sample", "M",
+            "--female-bam", str(bams[0]), "--male-bam", str(bams[1]),
+            "-o", str(out), "--window-size", "50", "--output-resolution", "50", "--no-plot",
+        ]
+    )  # fmt: skip
+    assert rc == 0
+    assert (out / "windows.tsv").exists() and not (out / "windows.png").exists()
+    assert "wrote" in capsys.readouterr().err
+
+
+def test_cli_error(bams, pool_vcf, tmp_path, capsys):
+    rc = main(
+        [
+            "--vcf", str(pool_vcf), "--female-sample", "F", "--male-sample", "zz",
+            "--female-bam", str(bams[0]), "--male-bam", str(bams[1]), "-o", str(tmp_path),
+        ]
+    )  # fmt: skip
+    assert rc == 1
+    assert "error" in capsys.readouterr().err

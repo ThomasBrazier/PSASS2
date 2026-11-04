@@ -1,0 +1,302 @@
+"""Per-site statistics (Fst, pool-specific SNPs) and sliding-window summaries."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from .bam import contig_lengths, parse_region, read_depth
+from .counts import ContigCounts, InputError
+from .vcf import read_vcf_counts
+
+log = logging.getLogger("pypsass")
+
+
+@dataclass(frozen=True)
+class Params:
+    """Analysis parameters (defaults follow PSASS)."""
+
+    min_depth: int = 10
+    window_size: int = 100_000
+    output_resolution: int = 10_000
+    freq_het: float = 0.5
+    range_het: float = 0.15
+    freq_hom: float = 1.0
+    range_hom: float = 0.05
+    min_fst: float = 0.1
+    min_map_quality: int = 0
+
+    def __post_init__(self) -> None:
+        if self.min_depth < 2:
+            raise InputError("--min-depth must be at least 2")
+        if self.window_size < 1 or self.output_resolution < 1:
+            raise InputError("--window-size and --output-resolution must be positive")
+
+
+@dataclass
+class SiteStats:
+    """Statistics for the sites of one contig (ordered by position)."""
+
+    contig: str
+    pos: np.ndarray  # 1-based
+    alleles: np.ndarray  # (n, K) allele strings, "" where absent
+    n_alleles: np.ndarray  # (n,) number of alleles of each site (REF + ALTs)
+    freq_f: np.ndarray  # (n, K) allele frequencies in the female pool (nan below min depth)
+    freq_m: np.ndarray  # (n, K)
+    fst: np.ndarray  # per-site Fst, nan where undefined
+    hw: np.ndarray  # within-pool diversity, 0 where the site is not usable
+    hb: np.ndarray  # between-pool diversity, 0 where the site is not usable
+    female_specific: np.ndarray  # bool: some allele is specific to the female pool
+    male_specific: np.ndarray
+    spec: dict[tuple[str, int], np.ndarray]  # (pool, allele column) -> bool mask
+
+
+def site_stats(counts: ContigCounts, p: Params) -> SiteStats:
+    """Allele frequencies, Fst and pool-specific SNP calls from VCF allele counts.
+
+    Every allele of a (possibly multiallelic) site is treated separately. With allele
+    frequencies ``p1_i`` / ``p2_i`` in the two pools, per-site Fst is Hudson-like:
+    ``1 - Hw / Hb`` with ``Hw`` the mean of the pools' unbiased heterozygosities
+    ``(1 - sum p_i^2) n/(n-1)`` and ``Hb = 1 - sum p1_i p2_i``. Window Fst is the ratio of
+    sums ``1 - sum(Hw) / sum(Hb)``, in the spirit of Karlsson et al. (2007).
+
+    An allele is specific to a pool when it is at ``freq_het`` (+/- ``range_het``) in that
+    pool and at ``freq_hom`` (+/- ``range_hom``) in the other one.
+    """
+    c = counts.sorted()
+    alleles = c.alleles()
+    nf = c.female_depth.astype(float)
+    nm = c.male_depth.astype(float)
+    ok = (nf >= p.min_depth) & (nm >= p.min_depth)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        pf = np.where(ok[:, None], c.female / nf[:, None], np.nan)
+        pm = np.where(ok[:, None], c.male / nm[:, None], np.nan)
+        hw_f = (1 - (pf**2).sum(axis=1)) * nf / (nf - 1)
+        hw_m = (1 - (pm**2).sum(axis=1)) * nm / (nm - 1)
+        hw = (hw_f + hw_m) / 2
+        hb = 1 - (pf * pm).sum(axis=1)
+        usable = ok & (hb > 1e-9)
+        fst = np.where(usable, 1 - hw / hb, np.nan)
+
+    def near(freq: np.ndarray, centre: float, rng: float) -> np.ndarray:
+        with np.errstate(invalid="ignore"):
+            return np.abs(freq - centre) <= rng
+
+    spec: dict[tuple[str, int], np.ndarray] = {}
+    for k in range(alleles.shape[1]):
+        present = alleles[:, k] != ""
+        spec[("female", k)] = (
+            present
+            & near(pf[:, k], p.freq_het, p.range_het)
+            & near(pm[:, k], p.freq_hom, p.range_hom)
+        )
+        spec[("male", k)] = (
+            present
+            & near(pm[:, k], p.freq_het, p.range_het)
+            & near(pf[:, k], p.freq_hom, p.range_hom)
+        )
+    n = len(c)
+
+    def any_specific(pool: str) -> np.ndarray:
+        masks = [m for (name, _), m in spec.items() if name == pool]
+        return np.any(masks, axis=0) if masks else np.zeros(n, dtype=bool)
+
+    return SiteStats(
+        contig=c.contig,
+        pos=c.pos,
+        alleles=alleles,
+        n_alleles=(alleles != "").sum(axis=1),
+        freq_f=pf,
+        freq_m=pm,
+        fst=fst,
+        hw=np.where(usable, hw, 0.0),
+        hb=np.where(usable, hb, 0.0),
+        female_specific=any_specific("female"),
+        male_specific=any_specific("male"),
+        spec=spec,
+    )
+
+
+SNP_COLUMNS = ["contig", "pos", "n_alleles", "pool", "allele", "freq_female", "freq_male"]
+FST_COLUMNS = ["contig", "pos", "n_alleles", "fst"]
+
+
+def snp_frame(s: SiteStats) -> pd.DataFrame:
+    """Pool-specific SNPs: one row per (site, specific allele)."""
+    rows = [
+        pd.DataFrame(
+            {
+                "contig": s.contig,
+                "pos": s.pos[mask],
+                "n_alleles": s.n_alleles[mask],
+                "pool": pool,
+                "allele": s.alleles[mask, k],
+                "freq_female": s.freq_f[mask, k],
+                "freq_male": s.freq_m[mask, k],
+            }
+        )
+        for (pool, k), mask in s.spec.items()
+        if mask.any()
+    ]
+    if not rows:
+        return pd.DataFrame(columns=SNP_COLUMNS)
+    return pd.concat(rows).sort_values("pos", kind="stable").reset_index(drop=True)
+
+
+def fst_frame(s: SiteStats, min_fst: float) -> pd.DataFrame:
+    """Sites whose Fst is at least ``min_fst``."""
+    keep = s.fst >= min_fst  # nan compares False
+    return pd.DataFrame(
+        {
+            "contig": s.contig,
+            "pos": s.pos[keep],
+            "n_alleles": s.n_alleles[keep],
+            "fst": s.fst[keep],
+        }
+    )
+
+
+def _cumsum0(x: np.ndarray) -> np.ndarray:
+    return np.concatenate([[0], np.cumsum(x)])
+
+
+def window_frame(
+    contig: str,
+    lo: int,
+    hi: int,
+    stats: SiteStats | None,
+    depth_f: np.ndarray,
+    depth_m: np.ndarray,
+    p: Params,
+) -> pd.DataFrame:
+    """Sliding windows of ``window_size`` every ``output_resolution`` bp over ``[lo, hi)``.
+
+    ``depth_f``/``depth_m`` are per-base depths over ``[lo, hi)``.
+    """
+    starts = np.arange(lo, hi, p.output_resolution)
+    ends = np.minimum(starts + p.window_size, hi)
+    if stats is None:
+        pos0 = np.empty(0, dtype=np.int64)
+        zeros = np.zeros(0)
+        hw, hb, nsite, sf, sm = zeros, zeros, zeros, zeros, zeros
+    else:
+        pos0 = stats.pos - 1
+        hw, hb = stats.hw, stats.hb
+        nsite = (stats.hb > 0).astype(float)
+        sf, sm = stats.female_specific.astype(float), stats.male_specific.astype(float)
+    i, j = np.searchsorted(pos0, starts, "left"), np.searchsorted(pos0, ends, "left")
+
+    def wsum(x: np.ndarray) -> np.ndarray:
+        c = _cumsum0(x)
+        return c[j] - c[i]
+
+    sum_hw, sum_hb = wsum(hw), wsum(hb)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        fst = np.where(sum_hb > 0, 1 - sum_hw / sum_hb, np.nan)
+    width = ends - starts
+
+    def mean_depth(d: np.ndarray) -> np.ndarray:
+        c = _cumsum0(d)
+        return (c[ends - lo] - c[starts - lo]) / width
+
+    return pd.DataFrame(
+        {
+            "contig": contig,
+            "start": starts + 1,
+            "end": ends,
+            "pos": (starts + ends + 1) // 2,
+            "n_sites": wsum(nsite).astype(int),
+            "fst": fst,
+            "female_snps": wsum(sf).astype(int),
+            "male_snps": wsum(sm).astype(int),
+            "depth_female": mean_depth(depth_f),
+            "depth_male": mean_depth(depth_m),
+        }
+    )
+
+
+def add_relative_depth(windows: pd.DataFrame) -> pd.DataFrame:
+    """Add depth relative to each pool's median window depth, and log2(female / male)."""
+    out = windows.copy()
+    for pool in ("female", "male"):
+        med = out[f"depth_{pool}"].median()
+        out[f"rel_depth_{pool}"] = out[f"depth_{pool}"] / med if med > 0 else np.nan
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = np.log2(out["rel_depth_female"] / out["rel_depth_male"])
+    out["depth_ratio_log2"] = pd.Series(ratio, index=out.index).replace([np.inf, -np.inf], np.nan)
+    return out
+
+
+@dataclass
+class Outputs:
+    windows: Path
+    snps: Path
+    fst_sites: Path
+    plot: Path | None
+
+
+def run_analysis(
+    vcf: Path,
+    female_sample: str,
+    male_sample: str,
+    female_bam: Path,
+    male_bam: Path,
+    output_dir: Path,
+    params: Params,
+    region: str | None = None,
+    plot: bool = True,
+) -> Outputs:
+    """Run the whole analysis: allele statistics from the VCF, read depth from the BAMs."""
+    lengths = contig_lengths(female_bam)
+    if lengths != contig_lengths(male_bam):
+        raise InputError("female and male BAM files have different reference sequences")
+
+    bounds: dict[str, tuple[int, int]] = {n: (0, ln) for n, ln in lengths.items()}
+    if region:
+        contig, start, end = parse_region(region)
+        if contig not in lengths:
+            raise InputError(f"contig {contig!r} not found in the BAM files")
+        lo = 0 if start is None else start
+        bounds = {contig: (lo, min(lengths[contig], end if end is not None else lengths[contig]))}
+
+    tables = {t.contig: t for t in read_vcf_counts(vcf, female_sample, male_sample, region)}
+    unknown = sorted(set(tables) - set(lengths))
+    if unknown:
+        log.warning("%d VCF contigs absent from the BAM header are ignored", len(unknown))
+    if not set(tables) & set(bounds):
+        raise InputError("no VCF SNP site falls on a contig of the BAM files")
+
+    windows, snps, fsts = [], [], []
+    for contig, (lo, hi) in bounds.items():
+        log.info("analysing %s", contig)
+        depth_f = read_depth(female_bam, contig, lo, hi, params.min_map_quality)
+        depth_m = read_depth(male_bam, contig, lo, hi, params.min_map_quality)
+        stats = site_stats(tables[contig], params) if contig in tables else None
+        windows.append(window_frame(contig, lo, hi, stats, depth_f, depth_m, params))
+        if stats is not None:
+            snps.append(snp_frame(stats))
+            fsts.append(fst_frame(stats, params.min_fst))
+
+    win = add_relative_depth(pd.concat(windows, ignore_index=True))
+    snp_df = pd.concat(snps, ignore_index=True) if snps else pd.DataFrame(columns=SNP_COLUMNS)
+    fst_df = pd.concat(fsts, ignore_index=True) if fsts else pd.DataFrame(columns=FST_COLUMNS)
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    out = Outputs(
+        windows=output_dir / "windows.tsv",
+        snps=output_dir / "pool_specific_snps.tsv",
+        fst_sites=output_dir / "fst_sites.tsv",
+        plot=output_dir / "windows.png" if plot else None,
+    )
+    win.to_csv(out.windows, sep="\t", index=False, float_format="%.6g", na_rep="NA")
+    snp_df.to_csv(out.snps, sep="\t", index=False, float_format="%.6g")
+    fst_df.to_csv(out.fst_sites, sep="\t", index=False, float_format="%.6g")
+    if out.plot is not None:
+        from .plot import plot_windows
+
+        plot_windows(win, {c: lengths[c] for c in bounds}, out.plot)
+    return out

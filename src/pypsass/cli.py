@@ -1,0 +1,86 @@
+"""Command line interface: ``pypsass`` runs the whole analysis in one step."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+from . import __version__
+from .analysis import Params, run_analysis
+from .counts import InputError
+
+D = Params()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="pypsass",
+        description="Pooled sequencing analysis for sex signal: allele statistics from a VCF, "
+        "read depth from the BAM files, window summaries and a plot.",
+    )
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    g = p.add_argument_group("inputs")
+    g.add_argument("--vcf", type=Path, required=True, help="VCF with an AD field")
+    g.add_argument("--female-sample", required=True, help="female pool sample name in the VCF")
+    g.add_argument("--male-sample", required=True, help="male pool sample name in the VCF")
+    g.add_argument("--female-bam", type=Path, required=True, help="sorted, indexed BAM")
+    g.add_argument("--male-bam", type=Path, required=True, help="sorted, indexed BAM")
+    g.add_argument("--region", help="restrict to chr or chr:start-end (1-based)")
+
+    o = p.add_argument_group("output")
+    o.add_argument("-o", "--output-dir", type=Path, default=Path("pypsass_out"))
+    o.add_argument("--no-plot", action="store_true", help="skip the PNG plot")
+
+    a = p.add_argument_group("analysis")
+    a.add_argument("--min-depth", type=int, default=D.min_depth)
+    a.add_argument("--window-size", type=int, default=D.window_size)
+    a.add_argument("--output-resolution", type=int, default=D.output_resolution)
+    a.add_argument("--freq-het", type=float, default=D.freq_het)
+    a.add_argument("--range-het", type=float, default=D.range_het)
+    a.add_argument("--freq-hom", type=float, default=D.freq_hom)
+    a.add_argument("--range-hom", type=float, default=D.range_hom)
+    a.add_argument("--min-fst", type=float, default=D.min_fst)
+    a.add_argument("--min-map-quality", type=int, default=D.min_map_quality)
+    return p
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="pypsass: %(message)s", stream=sys.stderr)
+    try:
+        params = Params(
+            min_depth=args.min_depth,
+            window_size=args.window_size,
+            output_resolution=args.output_resolution,
+            freq_het=args.freq_het,
+            range_het=args.range_het,
+            freq_hom=args.freq_hom,
+            range_hom=args.range_hom,
+            min_fst=args.min_fst,
+            min_map_quality=args.min_map_quality,
+        )
+        out = run_analysis(
+            args.vcf,
+            args.female_sample,
+            args.male_sample,
+            args.female_bam,
+            args.male_bam,
+            args.output_dir,
+            params,
+            region=args.region,
+            plot=not args.no_plot,
+        )
+    except InputError as exc:
+        print(f"pypsass: error: {exc}", file=sys.stderr)
+        return 1
+    for path in (out.windows, out.snps, out.fst_sites, out.plot):
+        if path is not None:
+            print(f"pypsass: wrote {path}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
