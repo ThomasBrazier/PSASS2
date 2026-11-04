@@ -674,3 +674,175 @@ def test_snp_tables_keep_their_columns_without_sites(bams, pool_vcf, tmp_path):
     assert pd.read_csv(out.fst_sites, sep="\t").columns.tolist()[-2:] == [
         "mapq_female", "mapq_male",
     ]  # fmt: skip
+
+
+def pca_vcf(path, sites):
+    """sites: (position, REF, ALT, female AD, male AD)."""
+    header = (
+        "##fileformat=VCFv4.2\n##contig=<ID=chr1,length=50>\n##contig=<ID=chr2,length=30>\n"
+        '##FORMAT=<ID=AD,Number=R,Type=Integer,Description="Allelic depths">\n'
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tF\tM\n"
+    )
+    body = "".join(
+        f"chr1\t{pos}\t.\t{ref}\t{alt}\t.\t.\t.\tAD\t{f}\t{m}\n" for pos, ref, alt, f, m in sites
+    )
+    path.write_text(header + body)
+    return path
+
+
+def pca_of_points(points):
+    """Share of the variance on the first axis, from an eigendecomposition."""
+    values = np.linalg.eigvalsh(np.cov(np.array(points, dtype=float).T, ddof=0))
+    return values[-1] / values.sum()
+
+
+def shared_axis_of_points(points):
+    """Share of the variance on the axis of equal frequencies, by projecting on that axis."""
+    xy = np.array(points, dtype=float)
+    return np.var(xy.sum(axis=1) / np.sqrt(2)) / np.var(xy, axis=0).sum()
+
+
+def windows_of(vcf, params, depth=20):
+    t = next(t for t in read_vcf_counts(vcf, "F", "M") if t.contig == "chr1")
+    d = np.full(50, depth)
+    return window_frame("chr1", 0, 50, site_stats(t, Params()), d, d, params)
+
+
+def test_pca_matches_an_eigendecomposition(pool_vcf):
+    row = windows_of(pool_vcf, SMALL).iloc[0]
+    # usable sites; pos 20 is below min depth in the female pool
+    points = [
+        (0.5, 1), (0.5, 0),  # pos 5
+        (1, 0.5), (0, 0.5),  # pos 8
+        (0.5, 0.5), (0.5, 0.5),  # pos 12
+        (0.5, 0), (0, 0), (0.5, 1),  # pos 30, three alleles
+    ]  # fmt: skip
+    assert row.pca_axis1 == pytest.approx(pca_of_points(points))
+    assert row.shared_axis_var == pytest.approx(shared_axis_of_points(points))
+
+
+def test_pca_in_sliding_windows(tmp_path):
+    sites = [
+        (2, "A", "G", "16,4", "10,10"),
+        (9, "C", "T", "20,0", "12,8"),
+        (17, "G", "A", "6,14", "2,18"),
+        (26, "T", "C", "15,5", "19,1"),
+        (38, "A", "C", "3,17", "9,11"),
+    ]
+    vcf = pca_vcf(tmp_path / "v.vcf", sites)
+    w = windows_of(vcf, Params(window_size=20, output_resolution=10))
+    for row in w.itertuples():
+        points = []
+        inside = [s for s in sites if row.start <= s[0] <= row.end]
+        for _, _, _, f, m in inside:
+            nf, nm = [int(x) for x in f.split(",")], [int(x) for x in m.split(",")]
+            points += [(a / sum(nf), b / sum(nm)) for a, b in zip(nf, nm, strict=True)]
+        if len(inside) < 2:
+            assert np.isnan(row.pca_axis1) and np.isnan(row.shared_axis_var)
+        else:
+            assert row.pca_axis1 == pytest.approx(pca_of_points(points)), row.start
+            assert row.shared_axis_var == pytest.approx(shared_axis_of_points(points)), row.start
+
+
+def test_pca_does_not_depend_on_the_ref_allele(tmp_path):
+    sites = [("A", "G", "16,4", "10,10"), ("C", "T", "20,0", "12,8"), ("G", "A", "6,14", "2,18")]
+    plain, swapped = [], []
+    for i, (ref, alt, f, m) in enumerate(sites):
+        plain.append((5 + 10 * i, ref, alt, f, m))
+        swapped.append(
+            (5 + 10 * i, alt, ref, ",".join(f.split(",")[::-1]), ",".join(m.split(",")[::-1]))
+        )
+    a = windows_of(pca_vcf(tmp_path / "a.vcf", plain), SMALL).iloc[0]
+    b = windows_of(pca_vcf(tmp_path / "b.vcf", swapped), SMALL).iloc[0]
+    assert 0.5 <= a.pca_axis1 <= 1
+    assert 0 <= a.shared_axis_var <= 1
+    assert a.pca_axis1 == pytest.approx(b.pca_axis1)
+    assert a.shared_axis_var == pytest.approx(b.shared_axis_var)
+
+
+def test_shared_axis_falls_as_the_pools_differ(tmp_path):
+    def value(name, sites):
+        return windows_of(pca_vcf(tmp_path / name, sites), SMALL).iloc[0].shared_axis_var
+
+    shared = [(5 + 10 * i, "A", "G", "16,4", "16,4") for i in range(4)]
+    xy_like = [(5 + 10 * i, "A", "G", "20,0", "10,10") for i in range(4)]
+    assert value("same.vcf", shared) == pytest.approx(1)
+    assert value("xy.vcf", xy_like) == pytest.approx(0.5)
+    assert value("zw.vcf", [(p, r, a, m, f) for p, r, a, f, m in xy_like]) == pytest.approx(0.5)
+    anti = [(5, "A", "G", "16,4", "4,16"), (15, "C", "T", "6,14", "14,6")]
+    assert value("anti.vcf", anti) == pytest.approx(0)
+    mixed = [value(f"mix{k}.vcf", xy_like[:k] + shared[k:]) for k in range(5)]
+    assert all(a > b for a, b in zip(mixed, mixed[1:], strict=False)), mixed
+
+
+def test_pca_measures_how_close_points_are_to_a_line(tmp_path):
+    def value(name, sites):
+        return windows_of(pca_vcf(tmp_path / name, sites), SMALL).iloc[0].pca_axis1
+
+    # 1 on any single line, so also where the pools differ completely
+    assert value("same.vcf", [(5, "A", "G", "16,4", "16,4"), (15, "C", "T", "6,14", "6,14")]) == (
+        pytest.approx(1)
+    )
+    assert value("anti.vcf", [(5, "A", "G", "16,4", "4,16"), (15, "C", "T", "6,14", "14,6")]) == (
+        pytest.approx(1)
+    )
+    assert value("xy.vcf", [(5, "A", "G", "20,0", "10,10"), (15, "C", "T", "0,20", "10,10")]) == (
+        pytest.approx(1)
+    )
+    # below 1 for a mixture of the shared and the XY-like line
+    mixture = value("mix.vcf", [(5, "A", "G", "16,4", "16,4"), (15, "C", "T", "20,0", "10,10")])
+    assert mixture < 0.99
+    assert mixture == pytest.approx(pca_of_points([(0.8, 0.8), (0.2, 0.2), (1, 0.5), (0, 0.5)]))
+
+
+@pytest.mark.parametrize(
+    "sites",
+    [
+        [],  # no site
+        [(5, "A", "G", "16,4", "10,10")],  # one usable site
+        [(5, "A", "G", "10,10", "10,10"), (15, "C", "T", "10,10", "10,10")],  # no variance
+        [(5, "A", "G", "16,4", "10,10"), (15, "C", "T", "2,2", "10,10")],  # one site below depth
+        [(5, "A", "G", "16,4", "10,10"), (15, "C", "T", "20,0", "20,0")],  # one with no diversity
+    ],
+)
+def test_pca_undefined(tmp_path, sites):
+    w = windows_of(pca_vcf(tmp_path / "v.vcf", [(1, "A", "T", "20,0", "20,0"), *sites]), SMALL)
+    assert np.isnan(w.iloc[0].pca_axis1) and np.isnan(w.iloc[0].shared_axis_var)
+
+
+def test_pca_without_sites():
+    d = np.full(50, 20)
+    row = window_frame("c", 0, 50, None, d, d, SMALL).iloc[0]
+    assert np.isnan(row.pca_axis1) and np.isnan(row.shared_axis_var)
+
+
+def test_pca_ignores_masked_and_dropped_sites(bams, tmp_path):
+    kept = [(5, "A", "G", "16,4", "10,10"), (15, "C", "T", "6,14", "2,18")]
+    extra = [(25, "G", "A", "20,0", "10,10"), (35, "T", "C,G", "10,5,5", "10,5,5")]
+    params = Params(window_size=50, output_resolution=50)
+
+    def pca(vcf, **options):
+        out = run_analysis(vcf, "F", "M", *bams, tmp_path / "o", params, plot=False, **options)
+        row = pd.read_csv(out.windows, sep="\t").set_index("contig").loc["chr1"]
+        return [row["pca_axis1"], row["shared_axis_var"]]
+
+    expected = pca(pca_vcf(tmp_path / "kept.vcf", kept))
+    full = pca_vcf(tmp_path / "full.vcf", kept + extra)
+    assert pca(full)[0] != pytest.approx(expected[0])
+    assert pca(full)[1] != pytest.approx(expected[1])
+    assert pca(full, mask=write_bed(tmp_path, "chr1\t20\t40\n")) == pytest.approx(expected)
+    biallelic = pca_vcf(tmp_path / "biallelic.vcf", kept + extra[:1])
+    assert pca(full, strict_biallelic=True) == pytest.approx(pca(biallelic))
+
+
+def test_pca_in_windows_tsv(bams, pool_vcf, tmp_path):
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, plot=False)
+    win = pd.read_csv(out.windows, sep="\t")
+    columns = win.columns.tolist()
+    assert columns[columns.index("fst") + 1 : columns.index("fst") + 3] == [
+        "pca_axis1", "shared_axis_var",
+    ]  # fmt: skip
+    values = win.set_index("contig")["pca_axis1"]
+    assert 0.5 <= values["chr1"] <= 1
+    assert np.isnan(values["chr2"])  # a single site
+    assert 0 <= win.set_index("contig").loc["chr1", "shared_axis_var"] <= 1

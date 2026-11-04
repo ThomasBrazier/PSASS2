@@ -63,10 +63,14 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 
 ## Outputs (in the output directory)
 
-- `windows.tsv`: one row per sliding window: `contig start end pos n_usable_sites fst avg_het_female
+- `windows.tsv`: one row per sliding window: `contig start end pos n_usable_sites fst pca_axis1 shared_axis_var avg_het_female
   avg_het_male pi_female pi_male female_snps male_snps depth_female depth_male avg_mapq_female avg_mapq_male rel_depth_female rel_depth_male depth_ratio_log2`. `pos` is the window
   centre. `n_usable_sites` counts the VCF SNP sites outside the `--mask` regions with depth ≥
-  `--min-depth` in both pools, excluding sites where both pools are fixed for the same allele. `avg_het_female` / `avg_het_male` are each pool's mean unbiased heterozygosity
+  `--min-depth` in both pools, excluding sites where both pools are fixed for the same allele.
+  `pca_axis1` is the share of the window's variance on the first axis of a PCA of the two pools, and
+  `shared_axis_var` the share on the fixed axis of equal frequencies in both pools (see
+  [Window PCA](#window-pca-pca_axis1-and-shared_axis_var); both
+  `NA` below 2 usable sites or without variance). `avg_het_female` / `avg_het_male` are each pool's mean unbiased heterozygosity
   `(1 - Σp²)·n/(n-1)` over the window's `n_usable_sites` usable sites, the same sites for both pools, not
   per base pair (`NA` without usable sites). `pi_female` / `pi_male`
   are each pool's nucleotide diversity per callable base (see Method; `NA` without callable
@@ -154,3 +158,47 @@ fig$draw(fig$tracks, "circos.jpeg", size_mm = 180, res = 300)  # needs sgtr; wri
   `--freq-hom` ± `--range-hom` in the other one (REF and each ALT allele are tested; `allele` in `pool_specific_snps.tsv` is the specific allele itself,
   so a multiallelic site can give a row per allele). Window columns
   `female_snps` / `male_snps` count such sites.
+
+### Window PCA: `pca_axis1` and `shared_axis_var`
+
+Both columns describe how the two pools' allele frequencies relate within a window. They use the
+window's `n_usable_sites` sites, and each allele of a site is one point `(f, m)`: its frequency in the
+female and in the male pool. Using every allele makes the results independent of which allele the VCF
+calls REF.
+
+- **`pca_axis1`** is the share of the variance on the first axis of a PCA of these points, on their
+  covariance and centred on the window mean. The axis is fitted in each window. The value runs from 0.5
+  to 1. With two pools there are only two axes, so the second axis's share is `1 - pca_axis1`. A share
+  has no sign, so windows need no polarization.
+- **`shared_axis_var`** is the share of the variance on a fixed axis, the line of equal frequencies in
+  both pools: `0.5 + cov(f, m) / (var(f) + var(m))`. The value runs from 0 to 1. Strictly, this is a
+  projection and not a PCA. The axis is the same in every window, so values compare directly along the
+  genome.
+
+Both are `NA` with fewer than 2 usable sites or without variance.
+
+**What to expect.** `pca_axis1` measures how close the points are to a single line, in any direction, so
+**it is not a measure of differentiation**: because its axis follows the points, it falls and then
+rises again as sex-linked sites take over a window. `shared_axis_var` falls steadily as the pools differ:
+
+| `shared_axis_var` | Meaning |
+|---|---|
+| about 1 | the pools have equal frequencies |
+| about 0.5 | only XY-like or ZW-like sites (one pool fixed, the other at 0.5) |
+| 0 | the pools are exact opposites (`m = 1 - f`) |
+
+Values in simulated windows of 300 SNPs at 30× depth, as a guide to the trend and not as thresholds:
+
+| Window content | `pca_axis1` | `shared_axis_var` |
+|---|---|---|
+| Autosomal, pools share frequencies | 0.981 | 0.980 |
+| 2% XY-like sites | 0.972 | 0.971 |
+| 10% XY-like sites | 0.928 | 0.926 |
+| 25% XY-like sites | 0.861 | 0.839 |
+| 50% XY-like sites | 0.828 | 0.716 |
+| 75% XY-like sites | 0.880 | 0.624 |
+| 100% XY-like (female fixed, male 0.5) | 0.971 | 0.506 |
+| 100% ZW-like (male fixed, female 0.5) | 0.967 | 0.490 |
+
+These values have not been checked on real data. Neither column tells XY from ZW, as both score about
+0.5 on `shared_axis_var`; `female_snps` and `male_snps` do.

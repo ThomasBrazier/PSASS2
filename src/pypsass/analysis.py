@@ -221,6 +221,47 @@ def _cumsum0(x: np.ndarray) -> np.ndarray:
     return np.concatenate([[0], np.cumsum(x)])
 
 
+def _pca_site_sums(s: SiteStats, usable: np.ndarray) -> list[np.ndarray]:
+    """Per-site sums over the alleles of usable sites: points, f, m, f², m² and f·m.
+
+    Every allele is a point (female frequency, male frequency), which makes the PCA independent
+    of which allele the VCF calls REF.
+    """
+    f, m = np.nan_to_num(s.freq_f), np.nan_to_num(s.freq_m)
+    points = (s.alleles != "").sum(axis=1)
+    sums = [points, f.sum(axis=1), m.sum(axis=1)]
+    sums += [(f * f).sum(axis=1), (m * m).sum(axis=1), (f * m).sum(axis=1)]
+    return [np.where(usable, x, 0.0) for x in sums]
+
+
+def _pool_axes(
+    n_sites: np.ndarray,
+    points: np.ndarray,
+    f: np.ndarray,
+    m: np.ndarray,
+    ff: np.ndarray,
+    mm: np.ndarray,
+    fm: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Shares of the variance of (female, male) frequency points on two axes, from sums over them.
+
+    The first share is on the first axis of a PCA, which follows the points in each window (closed
+    form for a 2x2 covariance matrix). The second is on the fixed axis of equal frequencies in both
+    pools, the same in all windows. Both are NaN below 2 sites and without variance.
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        var_f = ff / points - (f / points) ** 2
+        var_m = mm / points - (m / points) ** 2
+        cov = fm / points - f * m / points**2
+        total = var_f + var_m
+        largest = total / 2 + np.sqrt(((var_f - var_m) / 2) ** 2 + cov**2)
+        defined = (n_sites >= 2) & (total > 1e-12)
+        pca_share = np.where(defined, largest / total, np.nan)
+        shared_share = np.where(defined, 0.5 + cov / total, np.nan)
+    # rounding errors of the sliding sums
+    return np.clip(pca_share, 0.5, 1.0), np.clip(shared_share, 0.0, 1.0)
+
+
 def window_frame(
     contig: str,
     lo: int,
@@ -251,6 +292,7 @@ def window_frame(
         pos0 = np.empty(0, dtype=np.int64)
         zeros = np.zeros(0)
         hw, hb, nsite, sf, sm, het_f, het_m = (zeros,) * 7
+        pca_sums = [zeros] * 6
     else:
         pos0 = stats.pos - 1
         # unusable sites (nan) contribute nothing to the window sums
@@ -258,6 +300,7 @@ def window_frame(
         nsite = (hb > 0).astype(float)
         sf, sm = stats.female_specific.astype(float), stats.male_specific.astype(float)
         het_f, het_m = stats.het_f, stats.het_m
+        pca_sums = _pca_site_sums(stats, hb > 0)
     i, j = np.searchsorted(pos0, starts, "left"), np.searchsorted(pos0, ends, "left")
 
     def wsum(x: np.ndarray) -> np.ndarray:
@@ -265,6 +308,7 @@ def window_frame(
         return c[j] - c[i]
 
     sum_hw, sum_hb, n_usable_sites = wsum(hw), wsum(hb), wsum(nsite)
+    pca_axis1, shared_axis_var = _pool_axes(n_usable_sites, *(wsum(x) for x in pca_sums))
     with np.errstate(divide="ignore", invalid="ignore"):
         fst = np.where(sum_hb > 0, 1 - sum_hw / sum_hb, np.nan)
 
@@ -312,6 +356,8 @@ def window_frame(
             "pos": (starts + ends + 1) // 2,
             "n_usable_sites": n_usable_sites.astype(int),
             "fst": fst,
+            "pca_axis1": pca_axis1,
+            "shared_axis_var": shared_axis_var,
             "avg_het_female": avg_het_f,
             "avg_het_male": avg_het_m,
             "pi_female": diversity(depth_f, het_f),
