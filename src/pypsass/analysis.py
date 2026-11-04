@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .bam import contig_lengths, parse_region, read_depth
+from .bam import ReadCounts, contig_lengths, count_reads, parse_region, read_depth
 from .counts import ContigCounts, InputError
 from .vcf import read_vcf_counts, vcf_contigs
 
@@ -289,6 +289,7 @@ class Outputs:
     snps: Path
     fst_sites: Path
     plot: Path | None
+    qc: Path
 
 
 def check_contig_names(names: Iterable[str]) -> None:
@@ -328,6 +329,33 @@ def check_same_contigs(bam: dict[str, int], vcf: dict[str, int | None]) -> None:
             f"contig lengths differ between BAM and VCF for {_names(diff)}: "
             "they were not made from the same reference"
         )
+
+
+def write_qc_report(
+    path: Path,
+    reads: dict[str, ReadCounts],
+    depths: pd.DataFrame,
+    region: str | None,
+) -> None:
+    """Write the read counts of each pool and the mean depth of each analysed contig."""
+    read_table = pd.DataFrame(
+        [
+            {
+                "pool": pool,
+                "uniquely_mapped": c.unique,
+                "multi_mapped": c.multi,
+                "unmapped": c.unmapped,
+                "total": c.total,
+            }
+            for pool, c in reads.items()
+        ]
+    )
+    scope = f"region {region}" if region else "whole contigs"
+    with path.open("w") as fh:
+        fh.write("# pypsass QC report\n\n## Reads (whole BAM files)\n")
+        read_table.to_csv(fh, sep="\t", index=False)
+        fh.write(f"\n## Mean depth per contig ({scope})\n")
+        depths.to_csv(fh, sep="\t", index=False, float_format="%.6g")
 
 
 def run_analysis(
@@ -375,13 +403,21 @@ def run_analysis(
     if not tables:
         log.warning("no SNP site found in the VCF (in the region, if given): no Fst or SNP calls")
 
-    windows, snps, fsts = [], [], []
+    windows, snps, fsts, depths = [], [], [], []
     for contig, (lo, hi) in bounds.items():
         log.info("analysing %s", contig)
         depth_f = read_depth(female_bam, contig, lo, hi, params.min_map_quality)
         depth_m = read_depth(male_bam, contig, lo, hi, params.min_map_quality)
         stats = site_stats(tables[contig], params) if contig in tables else None
         windows.append(window_frame(contig, lo, hi, stats, depth_f, depth_m, params))
+        depths.append(
+            {
+                "contig": contig,
+                "bases": hi - lo,
+                "female_mean_depth": depth_f.mean(),
+                "male_mean_depth": depth_m.mean(),
+            }
+        )
         if stats is not None:
             snps.append(snp_frame(stats))
             fsts.append(fst_frame(stats, params.min_fst))
@@ -396,6 +432,7 @@ def run_analysis(
         snps=output_dir / "pool_specific_snps.tsv",
         fst_sites=output_dir / "fst_sites.tsv",
         plot=output_dir / "windows.png" if plot else None,
+        qc=output_dir / "qc_report.txt",
     )
     win.to_csv(out.windows, sep="\t", index=False, float_format="%.6g", na_rep="NA")
     snp_df.to_csv(out.snps, sep="\t", index=False, float_format="%.6g")
@@ -404,4 +441,7 @@ def run_analysis(
         from .plot import plot_windows
 
         plot_windows(win, {c: lengths[c] for c in bounds}, out.plot)
+    log.info("counting reads for the QC report")
+    reads = {"female": count_reads(female_bam), "male": count_reads(male_bam)}
+    write_qc_report(out.qc, reads, pd.DataFrame(depths), region)
     return out

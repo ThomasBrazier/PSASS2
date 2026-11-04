@@ -6,8 +6,16 @@ import pytest
 CONTIGS = {"chr1": 50, "chr2": 30}
 
 
-def make_bam(path: Path, reads: list[tuple[str, int, str, int]]) -> Path:
-    """reads: (contig, 0-based start, sequence, mapq). Writes a sorted, indexed BAM."""
+def make_bam(
+    path: Path,
+    reads: list[tuple[str, int, str, int]],
+    flags: dict[int, int] | None = None,
+    nh: dict[int, int] | None = None,
+) -> Path:
+    """reads: (contig, 0-based start, sequence, mapq). Writes a sorted, indexed BAM.
+
+    ``flags`` and ``nh`` give the SAM flag and NH tag of some reads, by index in ``reads``.
+    """
     header = {
         "HD": {"VN": "1.6", "SO": "coordinate"},
         "SQ": [{"SN": n, "LN": ln} for n, ln in CONTIGS.items()],
@@ -19,12 +27,14 @@ def make_bam(path: Path, reads: list[tuple[str, int, str, int]]) -> Path:
             a = pysam.AlignedSegment()
             a.query_name = f"r{i}"
             a.query_sequence = seq
-            a.flag = 0
+            a.flag = (flags or {}).get(i, 0)
             a.reference_id = names.index(contig)
             a.reference_start = start
             a.mapping_quality = mapq
             a.cigarstring = f"{len(seq)}M"
             a.query_qualities = pysam.qualitystring_to_array("I" * len(seq))
+            if nh and i in nh:
+                a.set_tag("NH", nh[i])
             out.write(a)
     pysam.sort("-o", str(path), str(unsorted))
     pysam.index(str(path))

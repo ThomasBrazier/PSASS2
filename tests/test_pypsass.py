@@ -10,7 +10,7 @@ from pypsass.analysis import (
     site_stats,
     window_frame,
 )
-from pypsass.bam import parse_region, read_depth
+from pypsass.bam import ReadCounts, count_reads, parse_region, read_depth
 from pypsass.cli import main
 from pypsass.counts import InputError
 from pypsass.vcf import read_vcf_counts
@@ -191,6 +191,7 @@ def test_cli(bams, pool_vcf, tmp_path, capsys):
     )  # fmt: skip
     assert rc == 0
     assert (out / "windows.tsv").exists() and not (out / "windows.png").exists()
+    assert (out / "qc_report.txt").exists()
     assert "wrote" in capsys.readouterr().err
 
 
@@ -321,3 +322,44 @@ def test_cli_strict_biallelic(bams, pool_vcf, tmp_path):
     )  # fmt: skip
     assert rc == 0
     assert 30 not in pd.read_csv(out / "pool_specific_snps.tsv", sep="\t")["pos"].tolist()
+
+
+def test_count_reads(tmp_path):
+    read = ("chr1", 0, "A" * 10, 60)
+    no_mapq = ("chr1", 0, "A" * 10, 0)
+    bam = make_bam(
+        tmp_path / "qc.bam",
+        [
+            no_mapq,  # 0: unique, NH takes precedence over mapping quality
+            read,  # 1: multi from NH, despite its mapping quality
+            read,  # 2: unique, no NH
+            no_mapq,  # 3: multi, no NH and mapping quality 0
+            read,  # 4: secondary, not counted again
+            read,  # 5: supplementary, not counted again
+            read,  # 6: unmapped
+            read,  # 7: unique, duplicates are counted
+        ],
+        flags={4: 256, 5: 2048, 6: 4, 7: 1024},
+        nh={0: 1, 1: 3},
+    )
+    assert count_reads(bam) == ReadCounts(unique=3, multi=2, unmapped=1)
+
+
+def test_qc_report(bams, pool_vcf, tmp_path):
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, plot=False)
+    lines = out.qc.read_text().splitlines()
+    assert "uniquely_mapped\tmulti_mapped\tunmapped\ttotal" in lines[3]
+    assert "female\t2\t0\t0\t2" in lines
+    assert "male\t2\t0\t0\t2" in lines
+    assert "chr1\t50\t0.4\t1" in lines
+    assert "chr2\t30\t0\t1" in lines
+
+
+def test_qc_report_region(bams, pool_vcf, tmp_path):
+    out = run_analysis(
+        pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, region="chr1:1-10", plot=False
+    )
+    lines = out.qc.read_text().splitlines()
+    assert "female\t2\t0\t0\t2" in lines  # reads are still counted over the whole BAM
+    assert "chr1\t10\t2\t1" in lines
+    assert not any(line.startswith("chr2") for line in lines)

@@ -82,7 +82,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except InputError as exc:
         print(f"pypsass: error: {exc}", file=sys.stderr)
         return 1
-    for path in (out.windows, out.snps, out.fst_sites, out.plot):
+    for path in (out.windows, out.snps, out.fst_sites, out.plot, out.qc):
         if path is not None:
             print(f"pypsass: wrote {path}", file=sys.stderr)
     return 0

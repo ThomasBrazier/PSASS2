@@ -65,6 +65,14 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 
 `n_alleles` is the number of alleles of the site in the VCF (REF + ALTs; 2 for a biallelic SNP).
 - `windows.png`: window Fst, pool-specific SNP counts and depth ratio along the genome.
+- `qc_report.txt`: tab-separated read counts per pool (`uniquely_mapped multi_mapped unmapped total`)
+  and mean depth per contig.
+
+In the QC report, reads are counted over the whole BAM, even with `--region`, each read once from
+its primary record (the mates of a pair are two reads; duplicates and QC-fail reads are included). A
+mapped read is multi-mapped if its `NH` tag is above 1 or, without that tag, if its mapping quality
+is 0. Mean depth is over the analysed bases of each contig (the region, if given) with the same
+filters as the depth columns of `windows.tsv`, including `--min-map-quality`.
 
 ## Method
 

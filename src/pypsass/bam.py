@@ -1,7 +1,8 @@
-"""Read depth from the two pool BAM files (pysam)."""
+"""Read depth and read counts from the two pool BAM files (pysam)."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -10,6 +11,19 @@ import pysam
 from .counts import InputError
 
 _EXCLUDE_FLAGS = pysam.FUNMAP | pysam.FSECONDARY | pysam.FQCFAIL | pysam.FDUP | pysam.FSUPPLEMENTARY
+
+
+@dataclass(frozen=True)
+class ReadCounts:
+    """Number of reads of a BAM file by mapping status."""
+
+    unique: int
+    multi: int
+    unmapped: int
+
+    @property
+    def total(self) -> int:
+        return self.unique + self.multi + self.unmapped
 
 
 def parse_region(region: str) -> tuple[str, int | None, int | None]:
@@ -69,3 +83,24 @@ def read_depth(
             read_callback=lambda r: not (r.flag & _EXCLUDE_FLAGS) and r.mapping_quality >= min_mapq,
         )
     return (np.array(a) + np.array(c) + np.array(g) + np.array(t)).astype(np.int64)
+
+
+def count_reads(path: Path) -> ReadCounts:
+    """Count the reads of the whole file, each once, from its primary record.
+
+    A mapped read is multi-mapped if its ``NH`` tag is above 1 or, without that tag, if its
+    mapping quality is 0 (aligners such as BWA and minimap2 write no ``NH``). Duplicate and
+    QC-fail reads are counted, unlike in ``read_depth``.
+    """
+    unique = multi = unmapped = 0
+    with _open(path) as af:
+        for r in af.fetch(until_eof=True):
+            if r.flag & (pysam.FSECONDARY | pysam.FSUPPLEMENTARY):
+                continue
+            if r.is_unmapped:
+                unmapped += 1
+            elif int(r.get_tag("NH")) > 1 if r.has_tag("NH") else r.mapping_quality == 0:
+                multi += 1
+            else:
+                unique += 1
+    return ReadCounts(unique, multi, unmapped)
