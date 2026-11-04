@@ -6,8 +6,6 @@ from dataclasses import dataclass
 
 import numpy as np
 
-BASES = ("A", "C", "G", "T")
-
 
 class InputError(Exception):
     """Raised for invalid or inconsistent user input."""

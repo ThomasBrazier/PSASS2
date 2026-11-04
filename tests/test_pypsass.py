@@ -64,6 +64,8 @@ def test_site_stats(pool_vcf):
     assert s.fst[1] == pytest.approx(9 / 19)
     assert s.fst[2] == pytest.approx(1 - (2 * 0.25 * 20 / 19) / 0.5)  # n=20 in both pools
     assert np.isnan(s.fst[3])
+    assert np.isnan(s.hw[3]) and np.isnan(s.hb[3])  # too shallow
+    assert not np.isnan(s.hw[[0, 1, 2, 4]]).any()
     # pos 30 is multiallelic (A>C,G): G is at 0.5 in females and 1 in males
     assert s.fst[4] == pytest.approx(9 / 19)
     assert s.female_specific.tolist() == [True, False, False, False, True]
@@ -249,3 +251,39 @@ def test_run_rejects_headerless_vcf_with_unknown_contig(bams, tmp_path):
     vcf.write_text(text.replace("chr2", "chrZ") + "\n")
     with pytest.raises(InputError, match="not found in the BAM"):
         run_analysis(vcf, "F", "M", *bams, tmp_path / "o", SMALL)
+
+
+def test_strict_biallelic_vcf(pool_vcf):
+    default = next(t for t in read_vcf_counts(pool_vcf, "F", "M") if t.contig == "chr1")
+    assert default.pos.tolist() == [5, 8, 12, 20, 30]
+    strict = next(
+        t for t in read_vcf_counts(pool_vcf, "F", "M", strict_biallelic=True) if t.contig == "chr1"
+    )
+    assert strict.pos.tolist() == [5, 8, 12, 20]
+    assert strict.female.shape[1] == 2
+
+
+def test_strict_biallelic_run(bams, pool_vcf, tmp_path):
+    out = run_analysis(
+        pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, plot=False, strict_biallelic=True
+    )
+    snps = pd.read_csv(out.snps, sep="\t")
+    assert snps["pos"].tolist() == [5, 8]
+    assert (snps["n_alleles"] == 2).all()
+    assert pd.read_csv(out.fst_sites, sep="\t")["pos"].tolist() == [5, 8, 3]
+    win = pd.read_csv(out.windows, sep="\t").set_index("contig")
+    assert win.loc["chr1", "female_snps"] == 1
+
+
+def test_cli_strict_biallelic(bams, pool_vcf, tmp_path):
+    out = tmp_path / "res"
+    rc = main(
+        [
+            "--vcf", str(pool_vcf), "--female-sample", "F", "--male-sample", "M",
+            "--female-bam", str(bams[0]), "--male-bam", str(bams[1]), "-o", str(out),
+            "--window-size", "50", "--output-resolution", "50", "--no-plot",
+            "--strict-biallelic",
+        ]
+    )  # fmt: skip
+    assert rc == 0
+    assert 30 not in pd.read_csv(out / "pool_specific_snps.tsv", sep="\t")["pos"].tolist()

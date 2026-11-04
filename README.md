@@ -32,13 +32,15 @@ VCF header (`##contig`) must match the BAM header names, and lengths when the VC
 without `##contig` lines is checked on its sites instead.
 
 Inputs: a VCF with an `AD` field containing both pool samples, and one coordinate-sorted, indexed BAM
-per pool (same reference as the VCF). Only SNPs are used. Multiallelic sites are analysed allele by
-allele (REF and every comma-separated ALT keep their own `AD` count).
+per pool (same reference as the VCF). Only SNPs are used. By default multiallelic sites are analysed allele by
+allele (REF and every comma-separated ALT keep their own `AD` count); with `--strict-biallelic` only sites
+whose ALT field holds exactly one allele are kept (judged on the VCF, not on which alleles have reads).
 
 | Option | Default | Meaning |
 |---|---|---|
 | `-o`, `--output-dir` | `pypsass_out` | output directory |
 | `--region` | whole genome | restrict to `chr` or `chr:start-end` (1-based) |
+| `--strict-biallelic` | off | keep only SNPs with exactly one ALT allele; multiallelic sites are dropped |
 | `--min-depth` | 10 | minimum depth in **both** pools for a site to be used (at least 2) |
 | `--window-size` | 100000 | window size (bp) |
 | `--output-resolution` | 10000 | distance between window starts (bp); must not exceed `--window-size` |

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -10,7 +11,11 @@ import numpy as np
 import pysam
 
 from .bam import parse_region
-from .counts import BASES, ContigCounts, InputError
+from .counts import ContigCounts, InputError
+
+BASES = frozenset("ACGT")  # alleles of a SNP
+
+log = logging.getLogger("pypsass")
 
 
 def vcf_contigs(vcf: Path) -> dict[str, int | None]:
@@ -29,8 +34,12 @@ def read_vcf_counts(
     female_sample: str,
     male_sample: str,
     region: str | None = None,
+    strict_biallelic: bool = False,
 ) -> Iterator[ContigCounts]:
-    """Yield per-contig counts built from the AD field of the two pool samples."""
+    """Yield per-contig counts built from the AD field of the two pool samples.
+
+    With ``strict_biallelic`` only sites with exactly one ALT allele are kept.
+    """
     if not vcf.exists():
         raise InputError(f"file not found: {vcf}")
     kwargs: dict[str, object] = {}
@@ -77,6 +86,12 @@ def read_vcf_counts(
             for r, row in zip(ref, alt, strict=True)
         ]
     )
+    if strict_biallelic:
+        n_alt = np.array([sum(a != "" for a in row) for row in alt])
+        multi = snp & (n_alt != 1)
+        if multi.any():
+            log.info("%d multiallelic SNP site(s) dropped by --strict-biallelic", multi.sum())
+        snp &= n_alt == 1
     if not snp.any():
         return
     alt_str = np.array([",".join(a for a in row if a != "") or "." for row in alt[snp]])

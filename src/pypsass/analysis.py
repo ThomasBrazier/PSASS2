@@ -62,8 +62,8 @@ class SiteStats:
     freq_f: np.ndarray  # (n, K) allele frequencies in the female pool (nan below min depth)
     freq_m: np.ndarray  # (n, K)
     fst: np.ndarray  # per-site Fst, nan where undefined
-    hw: np.ndarray  # within-pool diversity, 0 where the site is not usable
-    hb: np.ndarray  # between-pool diversity, 0 where the site is not usable
+    hw: np.ndarray  # within-pool diversity, nan where the site is not usable
+    hb: np.ndarray  # between-pool diversity, nan where the site is not usable
     female_specific: np.ndarray  # bool: some allele is specific to the female pool
     male_specific: np.ndarray
     spec: dict[tuple[str, int], np.ndarray]  # (pool, allele column) -> bool mask
@@ -127,8 +127,8 @@ def site_stats(counts: ContigCounts, p: Params) -> SiteStats:
         freq_f=pf,
         freq_m=pm,
         fst=fst,
-        hw=np.where(usable, hw, 0.0),
-        hb=np.where(usable, hb, 0.0),
+        hw=np.where(usable, hw, np.nan),
+        hb=np.where(usable, hb, np.nan),
         female_specific=any_specific("female"),
         male_specific=any_specific("male"),
         spec=spec,
@@ -199,8 +199,9 @@ def window_frame(
         hw, hb, nsite, sf, sm = zeros, zeros, zeros, zeros, zeros
     else:
         pos0 = stats.pos - 1
-        hw, hb = stats.hw, stats.hb
-        nsite = (stats.hb > 0).astype(float)
+        # unusable sites (nan) contribute nothing to the window sums
+        hw, hb = np.nan_to_num(stats.hw), np.nan_to_num(stats.hb)
+        nsite = (hb > 0).astype(float)
         sf, sm = stats.female_specific.astype(float), stats.male_specific.astype(float)
     i, j = np.searchsorted(pos0, starts, "left"), np.searchsorted(pos0, ends, "left")
 
@@ -302,6 +303,7 @@ def run_analysis(
     params: Params,
     region: str | None = None,
     plot: bool = True,
+    strict_biallelic: bool = False,
 ) -> Outputs:
     """Run the whole analysis: allele statistics from the VCF, read depth from the BAMs."""
     lengths = contig_lengths(female_bam)
@@ -323,7 +325,10 @@ def run_analysis(
             )
         bounds = {contig: (lo, hi)}
 
-    tables = {t.contig: t for t in read_vcf_counts(vcf, female_sample, male_sample, region)}
+    tables = {
+        t.contig: t
+        for t in read_vcf_counts(vcf, female_sample, male_sample, region, strict_biallelic)
+    }
     unknown = set(tables) - set(lengths)
     if unknown:  # only reachable when the VCF header declares no contigs
         raise InputError(

@@ -35,6 +35,11 @@ def build_parser() -> argparse.ArgumentParser:
     o.add_argument("--no-plot", action="store_true", help="skip the PNG plot")
 
     a = p.add_argument_group("analysis")
+    a.add_argument(
+        "--strict-biallelic",
+        action="store_true",
+        help="keep only SNPs with exactly one ALT allele (drop multiallelic sites)",
+    )
     a.add_argument("--min-depth", type=int, default=D.min_depth)
     a.add_argument("--window-size", type=int, default=D.window_size)
     a.add_argument("--output-resolution", type=int, default=D.output_resolution)
@@ -72,6 +77,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             params,
             region=args.region,
             plot=not args.no_plot,
+            strict_biallelic=args.strict_biallelic,
         )
     except InputError as exc:
         print(f"pypsass: error: {exc}", file=sys.stderr)
