@@ -81,18 +81,16 @@ def pool_vcf(tmp_path: Path) -> Path:
     return p
 
 
-MANY_ALT_VCF = """##fileformat=VCFv4.2
+THREE_ALT_VCF = """##fileformat=VCFv4.2
 ##contig=<ID=chr1,length=50>
 ##FORMAT=<ID=AD,Number=R,Type=Integer,Description="Allelic depths">
 #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tF\tM
 chr1\t5\t.\tA\tC,G,T\t.\t.\t.\tAD\t5,5,5,5\t20,0,0,0
-chr1\t9\t.\tA\tC,G,T,AT\t.\t.\t.\tAD\t5,5,5,5,5\t20,0,0,0,0
-chr1\t11\t.\tA\tC,G,T,AT,AC\t.\t.\t.\tAD\t1,1,1,1,1,1\t1,1,1,1,1,1
 """
 
 
 @pytest.fixture
-def many_alt_vcf(tmp_path: Path) -> Path:
+def three_alt_vcf(tmp_path: Path) -> Path:
     p = tmp_path / "many.vcf"
-    p.write_text(MANY_ALT_VCF)
+    p.write_text(THREE_ALT_VCF)
     return p

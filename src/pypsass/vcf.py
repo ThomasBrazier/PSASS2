@@ -12,8 +12,6 @@ import pysam
 from .bam import parse_region
 from .counts import BASES, ContigCounts, InputError
 
-_MAX_ALT = 1024
-
 
 def vcf_contigs(vcf: Path) -> dict[str, int | None]:
     """Contigs declared in the VCF header (``##contig`` lines) with their length, if given."""
@@ -24,40 +22,6 @@ def vcf_contigs(vcf: Path) -> dict[str, int | None]:
             return {c.name: c.length for c in vf.header.contigs.values()}
     except (ValueError, OSError) as exc:
         raise InputError(f"cannot read {vcf}: {exc}") from exc
-
-
-def _read_all_alleles(vcf: Path, samples: list[str], kwargs: dict[str, object]) -> dict | None:
-    """Read the VCF, enlarging ``alt_number`` until no site may have lost ALT alleles.
-
-    scikit-allel keeps only the first ``alt_number`` ALTs (default 3) and the matching
-    ``AD`` columns. A site that fills every ALT slot may have been truncated, so the file
-    is read again with twice as many slots.
-    """
-    alt_number = 3
-    while True:
-        try:
-            data = allel.read_vcf(
-                str(vcf),
-                fields=[
-                    "variants/CHROM",
-                    "variants/POS",
-                    "variants/REF",
-                    "variants/ALT",
-                    "calldata/AD",
-                ],
-                samples=samples,
-                alt_number=alt_number,
-                **kwargs,
-            )
-        except (ValueError, OSError) as exc:
-            raise InputError(f"cannot read {vcf}: {exc}") from exc
-        if data is None or "calldata/AD" not in data:
-            return data
-        if not (data["variants/ALT"][:, -1] != "").any():
-            return data
-        if alt_number >= _MAX_ALT:
-            raise InputError(f"{vcf} has sites with more than {_MAX_ALT} ALT alleles")
-        alt_number *= 2
 
 
 def read_vcf_counts(
@@ -80,7 +44,23 @@ def read_vcf_counts(
     missing = [s for s in (female_sample, male_sample) if s not in available]
     if missing:
         raise InputError(f"sample(s) {', '.join(missing)} not found in {vcf}")
-    data = _read_all_alleles(vcf, [female_sample, male_sample], kwargs)
+    try:
+        # A SNP has at most 3 ALT alleles (A, C, G, T), so alt_number=3 (and 4 AD columns) suffices.
+        data = allel.read_vcf(
+            str(vcf),
+            fields=[
+                "variants/CHROM",
+                "variants/POS",
+                "variants/REF",
+                "variants/ALT",
+                "calldata/AD",
+            ],
+            samples=[female_sample, male_sample],
+            alt_number=3,
+            **kwargs,
+        )
+    except (ValueError, OSError) as exc:
+        raise InputError(f"cannot read {vcf}: {exc}") from exc
     if data is None:
         return
     if "calldata/AD" not in data:

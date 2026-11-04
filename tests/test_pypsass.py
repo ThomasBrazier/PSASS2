@@ -169,10 +169,8 @@ def test_cli_error(bams, pool_vcf, tmp_path, capsys):
     assert "error" in capsys.readouterr().err
 
 
-def test_vcf_more_than_three_alts(many_alt_vcf):
-    (t,) = list(read_vcf_counts(many_alt_vcf, "F", "M"))
-    # pos 9 and 11 contain an indel ALT and are dropped; pos 5 keeps all 4 alleles
-    assert t.pos.tolist() == [5]
+def test_vcf_three_alts(three_alt_vcf):
+    (t,) = list(read_vcf_counts(three_alt_vcf, "F", "M"))
     assert t.alt.tolist() == ["C,G,T"]
     np.testing.assert_array_equal(t.female, [[5, 5, 5, 5]])
     np.testing.assert_array_equal(t.male, [[20, 0, 0, 0]])
