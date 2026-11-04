@@ -1,4 +1,4 @@
-"""Read depth and read counts from the two pool BAM files (pysam)."""
+"""Read depth, mapping quality and read counts from the two pool BAM files (pysam)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import pysam
 
 from .counts import InputError
 
+_FLUSH_EDGES = 1_000_000  # bounds the memory of read_mapq
 _EXCLUDE_FLAGS = pysam.FUNMAP | pysam.FSECONDARY | pysam.FQCFAIL | pysam.FDUP | pysam.FSUPPLEMENTARY
 
 
@@ -24,6 +25,18 @@ class ReadCounts:
     @property
     def total(self) -> int:
         return self.unique + self.multi + self.unmapped
+
+
+@dataclass(frozen=True)
+class BaseMapq:
+    """Per-base mapping quality over an interval: the sum and the number of aligned reads."""
+
+    total: np.ndarray
+    n_reads: np.ndarray
+
+    @classmethod
+    def empty(cls, size: int) -> BaseMapq:
+        return cls(np.zeros(size, dtype=np.int64), np.zeros(size, dtype=np.int64))
 
 
 def parse_region(region: str) -> tuple[str, int | None, int | None]:
@@ -83,6 +96,44 @@ def read_depth(
             read_callback=lambda r: not (r.flag & _EXCLUDE_FLAGS) and r.mapping_quality >= min_mapq,
         )
     return (np.array(a) + np.array(c) + np.array(g) + np.array(t)).astype(np.int64)
+
+
+def read_mapq(path: Path, contig: str, start: int, end: int, min_mapq: int = 0) -> BaseMapq:
+    """Mapping quality of the reads aligned to each base of ``[start, end)`` of ``contig``.
+
+    Uses the reads counted by ``read_depth``. Deleted and skipped reference bases count for
+    no read.
+    """
+    size = end - start
+    total, n_reads = np.zeros(size + 1, dtype=np.int64), np.zeros(size + 1, dtype=np.int64)
+    edges: list[int] = []
+    changes: list[int] = []
+
+    def flush() -> None:
+        np.add.at(total, edges, changes)
+        np.add.at(n_reads, edges, np.sign(changes))
+        edges.clear()
+        changes.clear()
+
+    with _open(path) as af:
+        if contig not in af.references:
+            raise InputError(f"contig {contig!r} not found in {path}")
+        for r in af.fetch(contig, start, end):
+            if r.flag & _EXCLUDE_FLAGS or r.mapping_quality < min_mapq:
+                continue
+            # 1 is added to the MAPQ so that the sign of a change tells a block's start from its
+            # end, also for MAPQ 0; it is removed below
+            weight = r.mapping_quality + 1
+            for block_start, block_end in r.get_blocks():
+                lo, hi = max(block_start, start) - start, min(block_end, end) - start
+                if lo < hi:
+                    edges += [lo, hi]
+                    changes += [weight, -weight]
+            if len(edges) >= _FLUSH_EDGES:
+                flush()
+    flush()
+    reads = np.cumsum(n_reads)[:-1]
+    return BaseMapq(np.cumsum(total)[:-1] - reads, reads)
 
 
 def count_reads(path: Path) -> ReadCounts:

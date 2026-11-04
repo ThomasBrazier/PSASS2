@@ -11,10 +11,12 @@ def make_bam(
     reads: list[tuple[str, int, str, int]],
     flags: dict[int, int] | None = None,
     nh: dict[int, int] | None = None,
+    cigars: dict[int, str] | None = None,
 ) -> Path:
     """reads: (contig, 0-based start, sequence, mapq). Writes a sorted, indexed BAM.
 
-    ``flags`` and ``nh`` give the SAM flag and NH tag of some reads, by index in ``reads``.
+    ``flags``, ``nh`` and ``cigars`` give the SAM flag, NH tag and CIGAR of some reads, by index
+    in ``reads``.
     """
     header = {
         "HD": {"VN": "1.6", "SO": "coordinate"},
@@ -31,7 +33,7 @@ def make_bam(
             a.reference_id = names.index(contig)
             a.reference_start = start
             a.mapping_quality = mapq
-            a.cigarstring = f"{len(seq)}M"
+            a.cigarstring = (cigars or {}).get(i, f"{len(seq)}M")
             a.query_qualities = pysam.qualitystring_to_array("I" * len(seq))
             if nh and i in nh:
                 a.set_tag("NH", nh[i])

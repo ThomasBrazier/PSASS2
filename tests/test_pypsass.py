@@ -10,7 +10,7 @@ from pypsass.analysis import (
     site_stats,
     window_frame,
 )
-from pypsass.bam import ReadCounts, count_reads, parse_region, read_depth
+from pypsass.bam import ReadCounts, count_reads, parse_region, read_depth, read_mapq
 from pypsass.cli import main
 from pypsass.counts import InputError
 from pypsass.mask import BedMask
@@ -583,3 +583,94 @@ def test_indels_are_absent_from_all_outputs(bams, tmp_path):
     ref = run_analysis(plain, "F", "M", *bams, tmp_path / "r", params, plot=False)
     for name in ("windows", "snps", "fst_sites"):
         assert getattr(out, name).read_text() == getattr(ref, name).read_text()
+
+
+def test_read_mapq(tmp_path):
+    bam = make_bam(
+        tmp_path / "mapq.bam",
+        [
+            ("chr1", 0, "A" * 10, 60),  # 0
+            ("chr1", 5, "A" * 10, 20),  # 1
+            ("chr1", 0, "A" * 10, 0),  # 2: MAPQ 0 still counts as a read
+            ("chr1", 0, "A" * 50, 40),  # 3: duplicate, excluded
+            ("chr1", 20, "A" * 10, 30),  # 4: 5M10D5M, nothing on the deletion
+        ],
+        flags={3: 1024},
+        cigars={4: "5M10D5M"},
+    )
+    mapq = read_mapq(bam, "chr1", 0, 50)
+    assert mapq.n_reads[[0, 5, 9, 10, 14, 15, 20, 24, 25, 34, 35, 39]].tolist() == [
+        2, 3, 3, 1, 1, 0, 1, 1, 0, 0, 1, 1,
+    ]  # fmt: skip
+    assert mapq.total[[0, 5, 10, 15, 20, 25, 35]].tolist() == [60, 80, 20, 0, 30, 0, 30]
+    # the same reads as the depth
+    np.testing.assert_array_equal(mapq.n_reads, read_depth(bam, "chr1", 0, 50))
+    filtered = read_mapq(bam, "chr1", 0, 50, min_mapq=30)
+    assert filtered.n_reads[0] == 1 and filtered.total[0] == 60
+    clipped = read_mapq(bam, "chr1", 8, 12)
+    assert clipped.n_reads.tolist() == [3, 3, 1, 1]
+    assert clipped.total.tolist() == [80, 80, 20, 20]
+
+
+def test_mapq_outputs(bams, pool_vcf, tmp_path):
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, plot=False)
+    win = pd.read_csv(out.windows, sep="\t").set_index("contig")
+    # female: reads of MAPQ 60 and 5 over the same 10 bases
+    assert win.loc["chr1", "avg_mapq_female"] == pytest.approx(32.5)
+    assert win.loc["chr1", "avg_mapq_male"] == 60
+    assert np.isnan(win.loc["chr2", "avg_mapq_female"])  # no female read on chr2
+    assert win.loc["chr2", "avg_mapq_male"] == 60
+    fst = pd.read_csv(out.fst_sites, sep="\t")
+    assert fst[["contig", "pos"]].values.tolist() == [
+        ["chr1", 5], ["chr1", 8], ["chr1", 30], ["chr2", 3],
+    ]  # fmt: skip
+    assert fst["mapq_female"].tolist()[:2] == [32.5, 32.5]
+    assert fst["mapq_female"].iloc[2:].isna().all()  # no female read beyond base 10
+    assert (fst["mapq_male"] == 60).all()
+    snps = pd.read_csv(out.snps, sep="\t")
+    assert snps[["pos", "mapq_female", "mapq_male"]].iloc[0].tolist() == [5, 32.5, 60]
+    assert np.isnan(snps.set_index("pos").loc[30, "mapq_female"])  # no female read at pos 30
+    # numbers keep their format although chr2 has no pool-specific SNP
+    lines = out.snps.read_text().splitlines()
+    assert "chr1\t5\t2\tfemale\tA\t0.5\t1\t32.5\t60" in lines
+    assert "chr1\t30\t3\tfemale\tG\t0.5\t1\tNA\t60" in lines
+
+
+def test_mapq_uses_min_map_quality(bams, pool_vcf, tmp_path):
+    params = Params(window_size=50, output_resolution=50, min_map_quality=10)
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", params, plot=False)
+    win = pd.read_csv(out.windows, sep="\t").set_index("contig")
+    assert win.loc["chr1", "avg_mapq_female"] == 60
+    assert pd.read_csv(out.fst_sites, sep="\t")["mapq_female"].iloc[0] == 60
+    assert pd.read_csv(out.snps, sep="\t")["mapq_female"].iloc[0] == 60
+
+
+def test_mapq_with_mask(bams, pool_vcf, tmp_path):
+    bed = write_bed(tmp_path, "chr1\t0\t10\n")
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, plot=False, mask=bed)
+    win = pd.read_csv(out.windows, sep="\t").set_index("contig")
+    assert np.isnan(win.loc["chr1", "avg_mapq_female"])  # the female reads are all masked
+    assert win.loc["chr1", "avg_mapq_male"] == 60
+    for path in (out.snps, out.fst_sites):
+        table = pd.read_csv(path, sep="\t")
+        assert table.loc[table["contig"] == "chr1", "pos"].tolist() == [30]  # 5 and 8 are masked
+
+
+def test_mapq_with_region(bams, pool_vcf, tmp_path):
+    out = run_analysis(
+        pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, region="chr1:3-10", plot=False
+    )
+    for path in (out.snps, out.fst_sites):
+        table = pd.read_csv(path, sep="\t")
+        assert table["pos"].tolist() == [5, 8]
+        assert table["mapq_female"].tolist() == [32.5, 32.5]
+
+
+def test_snp_tables_keep_their_columns_without_sites(bams, pool_vcf, tmp_path):
+    out = run_analysis(
+        pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, region="chr1:13-19", plot=False
+    )
+    assert pd.read_csv(out.snps, sep="\t").columns.tolist()[-2:] == ["mapq_female", "mapq_male"]
+    assert pd.read_csv(out.fst_sites, sep="\t").columns.tolist()[-2:] == [
+        "mapq_female", "mapq_male",
+    ]  # fmt: skip

@@ -10,7 +10,15 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .bam import ReadCounts, contig_lengths, count_reads, parse_region, read_depth
+from .bam import (
+    BaseMapq,
+    ReadCounts,
+    contig_lengths,
+    count_reads,
+    parse_region,
+    read_depth,
+    read_mapq,
+)
 from .counts import ContigCounts, InputError
 from .figures import check_r, render_figures
 from .mask import BedMask
@@ -149,12 +157,15 @@ def site_stats(counts: ContigCounts, p: Params) -> SiteStats:
     )
 
 
-SNP_COLUMNS = ["contig", "pos", "n_alleles", "pool", "allele", "freq_female", "freq_male"]
-FST_COLUMNS = ["contig", "pos", "n_alleles", "fst"]
+MAPQ_COLUMNS = ["mapq_female", "mapq_male"]
+SNP_COLUMNS = [
+    "contig", "pos", "n_alleles", "pool", "allele", "freq_female", "freq_male", *MAPQ_COLUMNS,
+]  # fmt: skip
+FST_COLUMNS = ["contig", "pos", "n_alleles", "fst", *MAPQ_COLUMNS]
 
 
-def snp_frame(s: SiteStats) -> pd.DataFrame:
-    """Pool-specific SNPs: one row per (site, specific allele)."""
+def snp_frame(s: SiteStats, mapq_f: np.ndarray, mapq_m: np.ndarray) -> pd.DataFrame:
+    """Pool-specific SNPs: one row per (site, specific allele), with the sites' mean MAPQ."""
     rows = [
         pd.DataFrame(
             {
@@ -165,6 +176,8 @@ def snp_frame(s: SiteStats) -> pd.DataFrame:
                 "allele": s.alleles[mask, k],
                 "freq_female": s.freq_f[mask, k],
                 "freq_male": s.freq_m[mask, k],
+                "mapq_female": mapq_f[mask],
+                "mapq_male": mapq_m[mask],
             }
         )
         for (pool, k), mask in s.spec.items()
@@ -175,8 +188,8 @@ def snp_frame(s: SiteStats) -> pd.DataFrame:
     return pd.concat(rows).sort_values("pos", kind="stable").reset_index(drop=True)
 
 
-def fst_frame(s: SiteStats, min_fst: float) -> pd.DataFrame:
-    """Sites whose Fst is at least ``min_fst``."""
+def fst_frame(s: SiteStats, min_fst: float, mapq_f: np.ndarray, mapq_m: np.ndarray) -> pd.DataFrame:
+    """Sites whose Fst is at least ``min_fst``, with their mean MAPQ."""
     keep = s.fst >= min_fst  # nan compares False
     return pd.DataFrame(
         {
@@ -184,8 +197,24 @@ def fst_frame(s: SiteStats, min_fst: float) -> pd.DataFrame:
             "pos": s.pos[keep],
             "n_alleles": s.n_alleles[keep],
             "fst": s.fst[keep],
+            "mapq_female": mapq_f[keep],
+            "mapq_male": mapq_m[keep],
         }
     )
+
+
+def _mean_mapq(mapq: BaseMapq) -> np.ndarray:
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(mapq.n_reads > 0, mapq.total / mapq.n_reads, np.nan)
+
+
+def site_mapq(pos: np.ndarray, lo: int, mapq: BaseMapq) -> np.ndarray:
+    """Mean mapping quality of the reads at each 1-based site; ``lo`` is ``mapq``'s first base."""
+    idx = pos - 1 - lo
+    inside = (idx >= 0) & (idx < len(mapq.total))
+    out = np.full(len(pos), np.nan)
+    out[inside] = _mean_mapq(mapq)[idx[inside]]
+    return out
 
 
 def _cumsum0(x: np.ndarray) -> np.ndarray:
@@ -201,12 +230,15 @@ def window_frame(
     depth_m: np.ndarray,
     p: Params,
     masked: np.ndarray | None = None,
+    mapq_f: BaseMapq | None = None,
+    mapq_m: BaseMapq | None = None,
 ) -> pd.DataFrame:
     """Sliding windows of ``window_size`` every ``output_resolution`` bp over ``[lo, hi)``.
 
     ``depth_f``/``depth_m`` are per-base depths over ``[lo, hi)``. ``masked`` flags the bases
     of ``[lo, hi)`` left out of depth and diversity; masked sites must already be absent from
-    ``stats``. Fully masked windows are kept, with NaN statistics.
+    ``stats``. Fully masked windows are kept, with NaN statistics. ``mapq_f``/``mapq_m`` give
+    the mean mapping quality over all read bases of the window's unmasked bases.
 
     A pool's nucleotide diversity is its summed site heterozygosity divided by its callable
     bases (read depth >= ``min_depth``), so bases without a VCF site count as invariant.
@@ -253,6 +285,13 @@ def window_frame(
         with np.errstate(divide="ignore", invalid="ignore"):
             return np.where(n_unmasked > 0, base_sum(d * ~masked) / n_unmasked, np.nan)
 
+    def mean_mapq(mapq: BaseMapq | None) -> np.ndarray:
+        if mapq is None:
+            return np.full(len(starts), np.nan)
+        n_reads = base_sum(mapq.n_reads * ~masked)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.where(n_reads > 0, base_sum(mapq.total * ~masked) / n_reads, np.nan)
+
     def diversity(depth: np.ndarray, het: np.ndarray) -> np.ndarray:
         callable_bases = (depth >= p.min_depth) & ~masked
         n_callable = base_sum(callable_bases)
@@ -281,6 +320,8 @@ def window_frame(
             "male_snps": wsum(sm).astype(int),
             "depth_female": mean_depth(depth_f),
             "depth_male": mean_depth(depth_m),
+            "avg_mapq_female": mean_mapq(mapq_f),
+            "avg_mapq_male": mean_mapq(mapq_m),
         }
     )
 
@@ -445,9 +486,13 @@ def run_analysis(
         log.info("analysing %s", contig)
         depth_f = read_depth(female_bam, contig, lo, hi, params.min_map_quality)
         depth_m = read_depth(male_bam, contig, lo, hi, params.min_map_quality)
+        mapq_f = read_mapq(female_bam, contig, lo, hi, params.min_map_quality)
+        mapq_m = read_mapq(male_bam, contig, lo, hi, params.min_map_quality)
         stats = site_stats(tables[contig], params) if contig in tables else None
         masked = bed.bases(contig, lo, hi) if bed is not None else np.zeros(hi - lo, dtype=bool)
-        windows.append(window_frame(contig, lo, hi, stats, depth_f, depth_m, params, masked))
+        windows.append(
+            window_frame(contig, lo, hi, stats, depth_f, depth_m, params, masked, mapq_f, mapq_m)
+        )
         unmasked = ~masked
         depths.append(
             {
@@ -459,8 +504,12 @@ def run_analysis(
             }
         )
         if stats is not None:
-            snps.append(snp_frame(stats))
-            fsts.append(fst_frame(stats, params.min_fst))
+            sites_f = site_mapq(stats.pos, lo, mapq_f)
+            sites_m = site_mapq(stats.pos, lo, mapq_m)
+            contig_snps = snp_frame(stats, sites_f, sites_m)
+            if len(contig_snps) > 0:  # an empty table would make the columns non-numeric
+                snps.append(contig_snps)
+            fsts.append(fst_frame(stats, params.min_fst, sites_f, sites_m))
 
     win = add_relative_depth(pd.concat(windows, ignore_index=True))
     snp_df = pd.concat(snps, ignore_index=True) if snps else pd.DataFrame(columns=SNP_COLUMNS)
@@ -475,8 +524,8 @@ def run_analysis(
         qc=output_dir / "qc_report.txt",
     )
     win.to_csv(out.windows, sep="\t", index=False, float_format="%.6g", na_rep="NA")
-    snp_df.to_csv(out.snps, sep="\t", index=False, float_format="%.6g")
-    fst_df.to_csv(out.fst_sites, sep="\t", index=False, float_format="%.6g")
+    snp_df.to_csv(out.snps, sep="\t", index=False, float_format="%.6g", na_rep="NA")
+    fst_df.to_csv(out.fst_sites, sep="\t", index=False, float_format="%.6g", na_rep="NA")
     log.info("counting reads for the QC report")
     reads = {"female": count_reads(female_bam), "male": count_reads(male_bam)}
     write_qc_report(out.qc, reads, pd.DataFrame(depths), region, mask)

@@ -57,14 +57,14 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 | `--freq-het`, `--range-het` | 0.5, 0.15 | frequency (± range) of an allele in the pool that carries it heterozygously |
 | `--freq-hom`, `--range-hom` | 1, 0.05 | frequency (± range) of that allele in the other pool |
 | `--min-fst` | 0.1 | minimum per-site Fst written to `fst_sites.tsv` |
-| `--min-map-quality` | 0 | minimum mapping quality for depth |
+| `--min-map-quality` | 0 | minimum mapping quality of the reads used for depth and MAPQ |
 | `--figure-contigs` | 10 | number of contigs with their own figure (0 for none) |
 | `--no-plot` | | skip the figures (no R needed) |
 
 ## Outputs (in the output directory)
 
 - `windows.tsv`: one row per sliding window: `contig start end pos n_usable_sites fst avg_het_female
-  avg_het_male pi_female pi_male female_snps male_snps depth_female depth_male rel_depth_female rel_depth_male depth_ratio_log2`. `pos` is the window
+  avg_het_male pi_female pi_male female_snps male_snps depth_female depth_male avg_mapq_female avg_mapq_male rel_depth_female rel_depth_male depth_ratio_log2`. `pos` is the window
   centre. `n_usable_sites` counts the VCF SNP sites outside the `--mask` regions with depth ≥
   `--min-depth` in both pools, excluding sites where both pools are fixed for the same allele. `avg_het_female` / `avg_het_male` are each pool's mean unbiased heterozygosity
   `(1 - Σp²)·n/(n-1)` over the window's `n_usable_sites` usable sites, the same sites for both pools, not
@@ -72,8 +72,8 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
   are each pool's nucleotide diversity per callable base (see Method; `NA` without callable
   bases). Relative depth is the window depth divided by the pool's median window depth;
   `depth_ratio_log2` is `log2(rel_depth_female / rel_depth_male)` (`NA` when undefined).
-- `pool_specific_snps.tsv`: `contig pos n_alleles pool allele freq_female freq_male`.
-- `fst_sites.tsv`: `contig pos n_alleles fst` for sites with Fst ≥ `--min-fst`.
+- `pool_specific_snps.tsv`: `contig pos n_alleles pool allele freq_female freq_male mapq_female mapq_male`.
+- `fst_sites.tsv`: `contig pos n_alleles fst mapq_female mapq_male` for sites with Fst ≥ `--min-fst`.
 
 `n_alleles` is the number of alleles of the site in the VCF (REF + ALTs; 2 for a biallelic SNP).
 - `figure/`: the figures (see [Figures](#figures)).
@@ -145,6 +145,11 @@ fig$draw(fig$tracks, "circos.jpeg", size_mm = 180, res = 300)  # needs sgtr; wri
   bases; a fully masked one has `n_usable_sites` 0 and `NA` statistics. Masking is per base: a read
   crossing a mask boundary still counts on its unmasked bases. A site's depth and frequencies come from its
   `AD` counts, whichever reads gave them. QC read counts are not masked.
+- MAPQ comes from the BAM files, since a VCF has no MAPQ per pool. It uses the reads counted for depth,
+  so it excludes reads below `--min-map-quality`, and values above that threshold cannot show how many
+  were removed. A SNP's `mapq_*` is the mean over the pool's reads aligned to that base, whichever
+  allele they carry. A window's `avg_mapq_*` is the mean over all read bases on its unmasked bases, so
+  it is weighted by coverage. Both are `NA` without reads.
 - An allele is **specific to a pool** when it is at `--freq-het` ± `--range-het` in that pool and at
   `--freq-hom` ± `--range-hom` in the other one (REF and each ALT allele are tested; `allele` in `pool_specific_snps.tsv` is the specific allele itself,
   so a multiallelic site can give a row per allele). Window columns
