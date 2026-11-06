@@ -1,0 +1,23 @@
+# Full pypsass install (analysis + R figures and dashboard):
+#   micromamba env create -f environment.yml && micromamba activate pypsass
+name: pypsass
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python>=3.11
+  - pip
+  - numpy
+  - pandas
+  - pysam
+  - scikit-allel
+  - scikit-learn
+  - r-base
+  - r-ggplot2
+  - r-patchwork
+  - r-sgtr
+  - r-circlize
+  - r-plotly
+  - r-jsonlite
+  - pip:
+      - git+https://github.com/ThomasBrazier/pyPSASS.git

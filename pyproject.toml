@@ -1,6 +1,6 @@
 [project]
 name = "pypsass"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Python port of PSASS: pooled sequencing analysis for sex signal"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -9,11 +9,13 @@ dependencies = [
     "numpy",
     "pandas",
     "pysam",
-    "pytest>=9.2.0",
-    "ruff>=0.17.3",
     "scikit-allel",
     "scikit-learn",
 ]
+
+[project.urls]
+Homepage = "https://github.com/ThomasBrazier/pyPSASS"
+Repository = "https://github.com/ThomasBrazier/pyPSASS"
 
 [project.scripts]
 pypsass = "pypsass.cli:main"
@@ -29,6 +31,9 @@ dev = [
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/pypsass/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pypsass"]

@@ -8,29 +8,38 @@ pyPSASS compares a female pool and a male pool and looks for sex-linked regions.
 - allele counts and frequencies come from the **VCF** (`AD` field, one sample per pool);
 - read depth comes from the two **BAM** files, and is used only for depth ratios and the figures.
 
-## Setup
+## Install
+
+pyPSASS needs Python >= 3.11. The figures and dashboard also need R, which pip cannot install, so the
+recommended route is a conda environment with everything in it (latest version from GitHub):
 
 ```bash
-uv sync
-uv run pytest
+micromamba env create -f https://raw.githubusercontent.com/ThomasBrazier/pyPSASS/main/environment.yml
+micromamba activate pypsass
+pypsass --help
 ```
 
-Dependencies: pysam, scikit-allel, scikit-learn, numpy, pandas.
-
-The figures and dashboard are made in R and need `Rscript` on the `PATH`, with the packages ggplot2,
-patchwork, sgtr, circlize, plotly and jsonlite. Without them, `pypsass` stops at startup unless run with
-`--no-plot`. To install
-them with [micromamba](https://mamba.readthedocs.io) or conda:
+Analysis only, without R (run with `--no-plot`):
 
 ```bash
-micromamba create -f environment-figures.yml
-micromamba activate pypsass-figures
+pipx install git+https://github.com/ThomasBrazier/pyPSASS.git
 ```
+
+Update to the latest version:
+
+```bash
+pip install --upgrade --force-reinstall --no-deps git+https://github.com/ThomasBrazier/pyPSASS.git
+```
+
+Without R and its packages (ggplot2, patchwork, sgtr, circlize, plotly, jsonlite), `pypsass` stops at
+startup unless run with `--no-plot`.
+
+Development: `uv sync && uv run pytest`.
 
 ## Usage
 
 ```bash
-uv run pypsass \
+pypsass \
     --vcf pools.vcf.gz --female-sample FEMALES --male-sample MALES \
     --female-bam females.bam --male-bam males.bam \
     -o results/

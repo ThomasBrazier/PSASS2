@@ -22,7 +22,7 @@ DASHBOARD_MAX_ROWS = 200_000  # per SNP table
 DASHBOARD_MAX_WINDOWS = 1_000_000  # above this, a page can exceed what browsers can load
 _FIGURES_SCRIPT = Path(__file__).parent / "R" / "figures.R"
 _DASHBOARD_SCRIPT = Path(__file__).parent / "R" / "dashboard.R"
-_HELP = "see the README for installing them, or use --no-plot to skip the figures and dashboard"
+_HELP = "see the README Install section, or use --no-plot to skip the figures and dashboard"
 _STDERR_LINES = 20
 _CHUNK_ROWS = 100_000
 
