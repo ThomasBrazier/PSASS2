@@ -52,10 +52,7 @@ class Params:
                 "--output-resolution must not exceed --window-size "
                 "(windows would leave parts of the genome uncovered)"
             )
-        for name in ("freq_het", "freq_hom"):
-            if not 0 <= getattr(self, name) <= 1:
-                raise InputError(f"--{name.replace('_', '-')} must be between 0 and 1")
-        for name in ("range_het", "range_hom"):
+        for name in ("freq_het", "freq_hom", "range_het", "range_hom"):
             if not 0 <= getattr(self, name) <= 1:
                 raise InputError(f"--{name.replace('_', '-')} must be between 0 and 1")
         if self.min_map_quality < 0:
@@ -203,9 +200,14 @@ def fst_frame(s: SiteStats, min_fst: float, mapq_f: np.ndarray, mapq_m: np.ndarr
     )
 
 
-def _mean_mapq(mapq: BaseMapq) -> np.ndarray:
+def _ratio_or_nan(numerator: np.ndarray, denominator: np.ndarray) -> np.ndarray:
+    """Element-wise ``numerator / denominator``, NaN where the denominator is not positive."""
     with np.errstate(divide="ignore", invalid="ignore"):
-        return np.where(mapq.n_reads > 0, mapq.total / mapq.n_reads, np.nan)
+        return np.where(denominator > 0, numerator / denominator, np.nan)
+
+
+def _mean_mapq(mapq: BaseMapq) -> np.ndarray:
+    return _ratio_or_nan(mapq.total, mapq.n_reads)
 
 
 def site_mapq(pos: np.ndarray, lo: int, mapq: BaseMapq) -> np.ndarray:
@@ -309,15 +311,12 @@ def window_frame(
 
     sum_hw, sum_hb, n_usable_sites = wsum(hw), wsum(hb), wsum(nsite)
     pca_axis1, shared_axis_var = _pool_axes(n_usable_sites, *(wsum(x) for x in pca_sums))
-    with np.errstate(divide="ignore", invalid="ignore"):
-        fst = np.where(sum_hb > 0, 1 - sum_hw / sum_hb, np.nan)
+    fst = 1 - _ratio_or_nan(sum_hw, sum_hb)
 
-        def avg_het(het: np.ndarray) -> np.ndarray:
-            # over the usable sites only, so that both pools average over the same n_usable_sites
-            total = wsum(np.where(hb > 0, np.nan_to_num(het), 0.0))
-            return np.where(n_usable_sites > 0, total / n_usable_sites, np.nan)
-
-        avg_het_f, avg_het_m = avg_het(het_f), avg_het(het_m)
+    def avg_het(het: np.ndarray) -> np.ndarray:
+        # over the usable sites only, so that both pools average over the same n_usable_sites
+        total = wsum(np.where(hb > 0, np.nan_to_num(het), 0.0))
+        return _ratio_or_nan(total, n_usable_sites)
 
     def base_sum(x: np.ndarray) -> np.ndarray:
         c = _cumsum0(x)
@@ -326,15 +325,13 @@ def window_frame(
     n_unmasked = base_sum(~masked)
 
     def mean_depth(d: np.ndarray) -> np.ndarray:
-        with np.errstate(divide="ignore", invalid="ignore"):
-            return np.where(n_unmasked > 0, base_sum(d * ~masked) / n_unmasked, np.nan)
+        return _ratio_or_nan(base_sum(d * ~masked), n_unmasked)
 
     def mean_mapq(mapq: BaseMapq | None) -> np.ndarray:
         if mapq is None:
             return np.full(len(starts), np.nan)
         n_reads = base_sum(mapq.n_reads * ~masked)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            return np.where(n_reads > 0, base_sum(mapq.total * ~masked) / n_reads, np.nan)
+        return _ratio_or_nan(base_sum(mapq.total * ~masked), n_reads)
 
     def diversity(depth: np.ndarray, het: np.ndarray) -> np.ndarray:
         callable_bases = (depth >= p.min_depth) & ~masked
@@ -345,8 +342,7 @@ def window_frame(
         counted = np.zeros(len(pos0), dtype=bool)
         counted[inside] = callable_bases[idx[inside]]
         total = wsum(np.where(counted, np.nan_to_num(het), 0.0))
-        with np.errstate(divide="ignore", invalid="ignore"):
-            return np.where(n_callable > 0, total / n_callable, np.nan)
+        return _ratio_or_nan(total, n_callable)
 
     return pd.DataFrame(
         {
@@ -358,8 +354,8 @@ def window_frame(
             "fst": fst,
             "pca_axis1": pca_axis1,
             "shared_axis_var": shared_axis_var,
-            "avg_het_female": avg_het_f,
-            "avg_het_male": avg_het_m,
+            "avg_het_female": avg_het(het_f),
+            "avg_het_male": avg_het(het_m),
             "pi_female": diversity(depth_f, het_f),
             "pi_male": diversity(depth_m, het_m),
             "female_snps": wsum(sf).astype(int),
@@ -474,6 +470,151 @@ def _remove_masked_sites(tables: dict[str, ContigCounts], bed: BedMask) -> dict[
     return {c: t for c, t in kept.items() if len(t) > 0}
 
 
+def _analysis_bounds(lengths: dict[str, int], region: str | None) -> dict[str, tuple[int, int]]:
+    """Half-open ``(lo, hi)`` range to analyse on each contig: the region, or whole contigs."""
+    if not region:
+        return {name: (0, length) for name, length in lengths.items()}
+    contig, start, end = parse_region(region)
+    if contig not in lengths:
+        raise InputError(f"contig {contig!r} not found in the BAM files")
+    lo = 0 if start is None else start
+    hi = lengths[contig] if end is None else min(end, lengths[contig])
+    if lo >= hi:
+        raise InputError(
+            f"region {region!r} starts beyond the end of {contig} ({lengths[contig]} bp)"
+        )
+    return {contig: (lo, hi)}
+
+
+def _read_site_tables(
+    vcf: Path,
+    female_sample: str,
+    male_sample: str,
+    region: str | None,
+    strict_biallelic: bool,
+    lengths: dict[str, int],
+    bed: BedMask | None,
+) -> dict[str, ContigCounts]:
+    """Allele counts of the VCF sites to analyse, by contig, outside the mask."""
+    tables = {
+        t.contig: t
+        for t in read_vcf_counts(vcf, female_sample, male_sample, region, strict_biallelic)
+    }
+    unknown = set(tables) - set(lengths)
+    if unknown:  # only reachable when the VCF header declares no contigs
+        raise InputError(
+            f"{len(unknown)} VCF contig(s) not found in the BAM files ({_names(unknown)}): "
+            "contig names must be the same in BAM and VCF"
+        )
+    if bed is not None:
+        tables = _remove_masked_sites(tables, bed)
+    if not tables:
+        log.warning(
+            "no SNP site found in the VCF (in the region and outside the mask, if given): "
+            "no Fst or SNP calls"
+        )
+    return tables
+
+
+def _mean_depth_row(
+    contig: str, masked: np.ndarray, depth_f: np.ndarray, depth_m: np.ndarray
+) -> dict[str, object]:
+    """QC row: mean depth of each pool over the unmasked bases of a contig."""
+    unmasked = ~masked
+    return {
+        "contig": contig,
+        "bases": len(masked),
+        "masked_bases": int(masked.sum()),
+        "female_mean_depth": depth_f[unmasked].mean() if unmasked.any() else np.nan,
+        "male_mean_depth": depth_m[unmasked].mean() if unmasked.any() else np.nan,
+    }
+
+
+@dataclass(frozen=True)
+class ContigResult:
+    windows: pd.DataFrame
+    depth_row: dict[str, object]
+    snps: pd.DataFrame | None  # None when the contig has no pool-specific SNP
+    fst_sites: pd.DataFrame | None  # None when the contig has no VCF site
+
+
+def _analyse_contig(
+    contig: str,
+    lo: int,
+    hi: int,
+    counts: ContigCounts | None,
+    bams: tuple[Path, Path],
+    bed: BedMask | None,
+    params: Params,
+) -> ContigResult:
+    """Windows, mean depths, pool-specific SNPs and Fst sites of ``[lo, hi)`` of one contig."""
+    female_bam, male_bam = bams
+    q = params.min_map_quality
+    depth_f, depth_m = (
+        read_depth(female_bam, contig, lo, hi, q),
+        read_depth(male_bam, contig, lo, hi, q),
+    )
+    mapq_f, mapq_m = (
+        read_mapq(female_bam, contig, lo, hi, q),
+        read_mapq(male_bam, contig, lo, hi, q),
+    )
+    stats = site_stats(counts, params) if counts is not None else None
+    masked = bed.bases(contig, lo, hi) if bed is not None else np.zeros(hi - lo, dtype=bool)
+    windows = window_frame(contig, lo, hi, stats, depth_f, depth_m, params, masked, mapq_f, mapq_m)
+    depth_row = _mean_depth_row(contig, masked, depth_f, depth_m)
+    if stats is None:
+        return ContigResult(windows, depth_row, snps=None, fst_sites=None)
+    sites_f, sites_m = site_mapq(stats.pos, lo, mapq_f), site_mapq(stats.pos, lo, mapq_m)
+    snps = snp_frame(stats, sites_f, sites_m)
+    return ContigResult(
+        windows,
+        depth_row,
+        # an empty SNP table would make the concatenated columns non-numeric
+        snps=snps if len(snps) > 0 else None,
+        fst_sites=fst_frame(stats, params.min_fst, sites_f, sites_m),
+    )
+
+
+def _concat_or_empty(frames: list[pd.DataFrame], columns: list[str]) -> pd.DataFrame:
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=columns)
+
+
+def _output_paths(output_dir: Path, plot: bool) -> Outputs:
+    return Outputs(
+        windows=output_dir / "windows.tsv",
+        snps=output_dir / "pool_specific_snps.tsv",
+        fst_sites=output_dir / "fst_sites.tsv",
+        figures=output_dir / "figure" if plot else None,
+        dashboard=output_dir / "dashboard.html" if plot else None,
+        qc=output_dir / "qc_report.txt",
+    )
+
+
+def _write_tsv(table: pd.DataFrame, path: Path) -> None:
+    table.to_csv(path, sep="\t", index=False, float_format="%.6g", na_rep="NA")
+
+
+def _render_graphics(
+    out: Outputs, bounds: dict[str, tuple[int, int]], params: Params, region: str | None
+) -> None:
+    """Render the figures and the dashboard; one failing must not cost the other."""
+    failures = []
+    if out.figures is not None:
+        if region:
+            log.info("--region: no circular genome figure")
+        try:
+            render_figures(out.windows, bounds, out.figures, params.figure_contigs, not region)
+        except InputError as exc:
+            failures.append(str(exc))
+    if out.dashboard is not None:
+        try:
+            render_dashboard(out.windows, out.snps, out.fst_sites, bounds, out.dashboard)
+        except InputError as exc:
+            failures.append(str(exc))
+    if failures:
+        raise InputError("\n".join(failures))
+
+
 def run_analysis(
     vcf: Path,
     female_sample: str,
@@ -496,101 +637,31 @@ def run_analysis(
     check_contig_names(lengths)
     check_same_contigs(lengths, vcf_contigs(vcf))
     bed = BedMask.from_bed(mask, lengths) if mask is not None else None
+    bounds = _analysis_bounds(lengths, region)
+    tables = _read_site_tables(
+        vcf, female_sample, male_sample, region, strict_biallelic, lengths, bed
+    )
 
-    bounds: dict[str, tuple[int, int]] = {n: (0, ln) for n, ln in lengths.items()}
-    if region:
-        contig, start, end = parse_region(region)
-        if contig not in lengths:
-            raise InputError(f"contig {contig!r} not found in the BAM files")
-        lo = 0 if start is None else start
-        hi = lengths[contig] if end is None else min(end, lengths[contig])
-        if lo >= hi:
-            raise InputError(
-                f"region {region!r} starts beyond the end of {contig} ({lengths[contig]} bp)"
-            )
-        bounds = {contig: (lo, hi)}
-
-    tables = {
-        t.contig: t
-        for t in read_vcf_counts(vcf, female_sample, male_sample, region, strict_biallelic)
-    }
-    unknown = set(tables) - set(lengths)
-    if unknown:  # only reachable when the VCF header declares no contigs
-        raise InputError(
-            f"{len(unknown)} VCF contig(s) not found in the BAM files ({_names(unknown)}): "
-            "contig names must be the same in BAM and VCF"
-        )
-    if bed is not None:
-        tables = _remove_masked_sites(tables, bed)
-    if not tables:
-        log.warning(
-            "no SNP site found in the VCF (in the region and outside the mask, if given): "
-            "no Fst or SNP calls"
-        )
-
-    windows, snps, fsts, depths = [], [], [], []
+    results = []
     for contig, (lo, hi) in bounds.items():
         log.info("analysing %s", contig)
-        depth_f = read_depth(female_bam, contig, lo, hi, params.min_map_quality)
-        depth_m = read_depth(male_bam, contig, lo, hi, params.min_map_quality)
-        mapq_f = read_mapq(female_bam, contig, lo, hi, params.min_map_quality)
-        mapq_m = read_mapq(male_bam, contig, lo, hi, params.min_map_quality)
-        stats = site_stats(tables[contig], params) if contig in tables else None
-        masked = bed.bases(contig, lo, hi) if bed is not None else np.zeros(hi - lo, dtype=bool)
-        windows.append(
-            window_frame(contig, lo, hi, stats, depth_f, depth_m, params, masked, mapq_f, mapq_m)
+        results.append(
+            _analyse_contig(contig, lo, hi, tables.get(contig), (female_bam, male_bam), bed, params)
         )
-        unmasked = ~masked
-        depths.append(
-            {
-                "contig": contig,
-                "bases": hi - lo,
-                "masked_bases": int(masked.sum()),
-                "female_mean_depth": depth_f[unmasked].mean() if unmasked.any() else np.nan,
-                "male_mean_depth": depth_m[unmasked].mean() if unmasked.any() else np.nan,
-            }
-        )
-        if stats is not None:
-            sites_f = site_mapq(stats.pos, lo, mapq_f)
-            sites_m = site_mapq(stats.pos, lo, mapq_m)
-            contig_snps = snp_frame(stats, sites_f, sites_m)
-            if len(contig_snps) > 0:  # an empty table would make the columns non-numeric
-                snps.append(contig_snps)
-            fsts.append(fst_frame(stats, params.min_fst, sites_f, sites_m))
 
-    win = add_relative_depth(pd.concat(windows, ignore_index=True))
-    snp_df = pd.concat(snps, ignore_index=True) if snps else pd.DataFrame(columns=SNP_COLUMNS)
-    fst_df = pd.concat(fsts, ignore_index=True) if fsts else pd.DataFrame(columns=FST_COLUMNS)
+    windows = add_relative_depth(pd.concat([r.windows for r in results], ignore_index=True))
+    snps = _concat_or_empty([r.snps for r in results if r.snps is not None], SNP_COLUMNS)
+    fst_sites = _concat_or_empty(
+        [r.fst_sites for r in results if r.fst_sites is not None], FST_COLUMNS
+    )
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    out = Outputs(
-        windows=output_dir / "windows.tsv",
-        snps=output_dir / "pool_specific_snps.tsv",
-        fst_sites=output_dir / "fst_sites.tsv",
-        figures=output_dir / "figure" if plot else None,
-        dashboard=output_dir / "dashboard.html" if plot else None,
-        qc=output_dir / "qc_report.txt",
-    )
-    win.to_csv(out.windows, sep="\t", index=False, float_format="%.6g", na_rep="NA")
-    snp_df.to_csv(out.snps, sep="\t", index=False, float_format="%.6g", na_rep="NA")
-    fst_df.to_csv(out.fst_sites, sep="\t", index=False, float_format="%.6g", na_rep="NA")
+    out = _output_paths(output_dir, plot)
+    _write_tsv(windows, out.windows)
+    _write_tsv(snps, out.snps)
+    _write_tsv(fst_sites, out.fst_sites)
     log.info("counting reads for the QC report")
     reads = {"female": count_reads(female_bam), "male": count_reads(male_bam)}
-    write_qc_report(out.qc, reads, pd.DataFrame(depths), region, mask)
-    # independent outputs: a failure of one must not cost the other
-    failures = []
-    if out.figures is not None:
-        if region:
-            log.info("--region: no circular genome figure")
-        try:
-            render_figures(out.windows, bounds, out.figures, params.figure_contigs, not region)
-        except InputError as exc:
-            failures.append(str(exc))
-    if out.dashboard is not None:
-        try:
-            render_dashboard(out.windows, out.snps, out.fst_sites, bounds, out.dashboard)
-        except InputError as exc:
-            failures.append(str(exc))
-    if failures:
-        raise InputError("\n".join(failures))
+    write_qc_report(out.qc, reads, pd.DataFrame([r.depth_row for r in results]), region, mask)
+    _render_graphics(out, bounds, params, region)
     return out

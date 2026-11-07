@@ -67,6 +67,11 @@ def _open(path: Path) -> pysam.AlignmentFile:
     return af
 
 
+def _require_contig(af: pysam.AlignmentFile, contig: str, path: Path) -> None:
+    if contig not in af.references:
+        raise InputError(f"contig {contig!r} not found in {path}")
+
+
 def contig_lengths(path: Path) -> dict[str, int]:
     """Reference names and lengths from the BAM header."""
     with _open(path) as af:
@@ -86,8 +91,7 @@ def read_depth(
     reads below ``min_mapq``.
     """
     with _open(path) as af:
-        if contig not in af.references:
-            raise InputError(f"contig {contig!r} not found in {path}")
+        _require_contig(af, contig, path)
         a, c, g, t = af.count_coverage(
             contig,
             start,
@@ -116,8 +120,7 @@ def read_mapq(path: Path, contig: str, start: int, end: int, min_mapq: int = 0) 
         changes.clear()
 
     with _open(path) as af:
-        if contig not in af.references:
-            raise InputError(f"contig {contig!r} not found in {path}")
+        _require_contig(af, contig, path)
         for r in af.fetch(contig, start, end):
             if r.flag & _EXCLUDE_FLAGS or r.mapping_quality < min_mapq:
                 continue
