@@ -28,7 +28,10 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--male-sample", required=True, help="male pool sample name in the VCF")
     g.add_argument("--female-bam", type=Path, required=True, help="sorted, indexed BAM")
     g.add_argument("--male-bam", type=Path, required=True, help="sorted, indexed BAM")
-    g.add_argument("--region", help="restrict to chr or chr:start-end (1-based)")
+    g.add_argument(
+        "--region",
+        help="restrict to chr or chr:start-end (1-based); {chr}:start-end if chr contains ':'",
+    )
     g.add_argument(
         "--mask",
         type=Path,

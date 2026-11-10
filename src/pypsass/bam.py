@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,11 +40,40 @@ class BaseMapq:
         return cls(np.zeros(size, dtype=np.int64), np.zeros(size, dtype=np.int64))
 
 
-def parse_region(region: str) -> tuple[str, int | None, int | None]:
-    """Parse ``chr`` or ``chr:start-end`` (1-based, inclusive) into 0-based half-open."""
+def parse_region(
+    region: str, contigs: Collection[str] | None = None
+) -> tuple[str, int | None, int | None]:
+    """Parse ``chr`` or ``chr:start-end`` (1-based, inclusive) into 0-based half-open.
+
+    Contig names may contain ':'. Given the known ``contigs``, a region that is exactly a contig
+    name means that whole contig. ``{name}`` or ``{name}:start-end`` (as in htslib) makes the
+    name explicit.
+    """
+    if region.startswith("{"):
+        close = region.find("}")
+        if close < 0:
+            raise InputError(f"invalid region {region!r}: missing '}}'")
+        contig, rest = region[1:close], region[close + 1 :]
+        if not rest:
+            return contig, None, None
+        if not rest.startswith(":"):
+            raise InputError(f"invalid region {region!r}, expected {{name}}:start-end")
+        return (contig, *_parse_span(rest[1:], region))
+    if contigs is not None and region in contigs:
+        return region, None, None
     if ":" not in region:
         return region, None, None
     contig, span = region.rsplit(":", 1)
+    try:
+        return (contig, *_parse_span(span, region))
+    except InputError:
+        if contigs is not None and contig not in contigs:
+            raise InputError(f"contig {region!r} not found in the BAM files") from None
+        raise
+
+
+def _parse_span(span: str, region: str) -> tuple[int, int]:
+    """``start-end`` (1-based, inclusive) into 0-based half-open."""
     try:
         start_s, end_s = span.replace(",", "").split("-")
         start, end = int(start_s), int(end_s)
@@ -51,7 +81,7 @@ def parse_region(region: str) -> tuple[str, int | None, int | None]:
         raise InputError(f"invalid region {region!r}, expected chr:start-end") from exc
     if start < 1 or end < start:
         raise InputError(f"invalid region {region!r}")
-    return contig, start - 1, end
+    return start - 1, end
 
 
 def _open(path: Path) -> pysam.AlignmentFile:

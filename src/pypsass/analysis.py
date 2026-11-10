@@ -390,17 +390,6 @@ class Outputs:
     qc: Path
 
 
-def check_contig_names(names: Iterable[str]) -> None:
-    """Reject contig names that cannot be told apart from a ``chr:start-end`` region."""
-    bad = [n for n in names if ":" in n]
-    if bad:
-        shown = ", ".join(repr(n) for n in bad[:5]) + (", ..." if len(bad) > 5 else "")
-        raise InputError(
-            f"{len(bad)} contig name(s) contain ':' ({shown}), which --region and VCF region "
-            "queries cannot handle; rename them in the reference, BAM and VCF"
-        )
-
-
 def _names(names: Iterable[str]) -> str:
     names = sorted(names)
     return ", ".join(repr(n) for n in names[:5]) + (", ..." if len(names) > 5 else "")
@@ -474,7 +463,7 @@ def _analysis_bounds(lengths: dict[str, int], region: str | None) -> dict[str, t
     """Half-open ``(lo, hi)`` range to analyse on each contig: the region, or whole contigs."""
     if not region:
         return {name: (0, length) for name, length in lengths.items()}
-    contig, start, end = parse_region(region)
+    contig, start, end = parse_region(region, lengths)
     if contig not in lengths:
         raise InputError(f"contig {contig!r} not found in the BAM files")
     lo = 0 if start is None else start
@@ -490,7 +479,7 @@ def _read_site_tables(
     vcf: Path,
     female_sample: str,
     male_sample: str,
-    region: str | None,
+    region: tuple[str, int, int] | None,
     strict_biallelic: bool,
     lengths: dict[str, int],
     bed: BedMask | None,
@@ -634,12 +623,12 @@ def run_analysis(
     lengths = contig_lengths(female_bam)
     if lengths != contig_lengths(male_bam):
         raise InputError("female and male BAM files have different reference sequences")
-    check_contig_names(lengths)
     check_same_contigs(lengths, vcf_contigs(vcf))
     bed = BedMask.from_bed(mask, lengths) if mask is not None else None
     bounds = _analysis_bounds(lengths, region)
+    vcf_region = next((c, lo, hi) for c, (lo, hi) in bounds.items()) if region else None
     tables = _read_site_tables(
-        vcf, female_sample, male_sample, region, strict_biallelic, lengths, bed
+        vcf, female_sample, male_sample, vcf_region, strict_biallelic, lengths, bed
     )
 
     results = []

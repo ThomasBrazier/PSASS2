@@ -45,8 +45,9 @@ pypsass \
     -o results/
 ```
 
-Contig names must not contain `:` (it clashes with `--region chr:start-end`); pypsass stops at
-startup if a BAM contig does. BAM and VCF must also use the same contigs: the contigs declared in the
+Contig names may contain `:` (e.g. `h1tg000017l:20-644237`): `--region` first looks for a contig
+with exactly the given name, and `{name}:start-end` (as in htslib) restricts such a contig to a
+range. BAM and VCF must also use the same contigs: the contigs declared in the
 VCF header (`##contig`) must match the BAM header names, and lengths when the VCF gives them. A VCF
 without `##contig` lines is checked on its sites instead.
 
@@ -58,7 +59,7 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 | Option | Default | Meaning |
 |---|---|---|
 | `-o`, `--output-dir` | `pypsass_out` | output directory |
-| `--region` | whole genome | restrict to `chr` or `chr:start-end` (1-based) |
+| `--region` | whole genome | restrict to `chr` or `chr:start-end` (1-based); `{chr}:start-end` if the name holds `:` |
 | `--mask` | none | BED file (0-based, half-open) of regions excluded from the whole analysis |
 | `--strict-biallelic` | off | keep only SNPs with exactly one ALT allele; multiallelic sites are dropped |
 | `--min-depth` | 10 | minimum depth in **both** pools for a site to be used (at least 2) |

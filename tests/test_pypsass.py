@@ -1,10 +1,11 @@
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from pypsass.analysis import (
     Params,
-    check_contig_names,
     check_same_contigs,
     run_analysis,
     site_stats,
@@ -26,6 +27,20 @@ def test_parse_region():
     assert parse_region("chr1:1-10") == ("chr1", 0, 10)
     with pytest.raises(InputError):
         parse_region("chr1:10-1")
+
+
+def test_parse_region_colon_contigs():
+    contigs = {"a": 100, "a:1-5": 50, "tig:20-30": 40}
+    assert parse_region("a:1-5", contigs) == ("a:1-5", None, None)  # exact name wins
+    assert parse_region("tig:20-30", contigs) == ("tig:20-30", None, None)
+    assert parse_region("tig:20-30:2-4", contigs) == ("tig:20-30", 1, 4)
+    assert parse_region("{tig:20-30}", contigs) == ("tig:20-30", None, None)
+    assert parse_region("{tig:20-30}:2-4", contigs) == ("tig:20-30", 1, 4)
+    assert parse_region("a:2-6", contigs) == ("a", 1, 6)
+    with pytest.raises(InputError, match="not found"):
+        parse_region("b:x", contigs)
+    with pytest.raises(InputError):
+        parse_region("{tig:20-30", contigs)
 
 
 def test_read_depth(bams):
@@ -247,17 +262,37 @@ def test_params_validation(kwargs):
         Params(**kwargs)
 
 
-def test_contig_names_with_colon(bams, pool_vcf, tmp_path, monkeypatch):
-    check_contig_names(["chr1", "HLA-A*01-01", "scaffold_1"])  # fine
-    with pytest.raises(InputError, match="HLA:A"):
-        check_contig_names(["chr1", "HLA:A"])
+COLON_VCF = """##fileformat=VCFv4.2
+##contig=<ID=tig:1-10,length=10>
+##FORMAT=<ID=AD,Number=R,Type=Integer,Description="Allelic depths">
+#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tF\tM
+tig:1-10\t2\t.\tA\tG\t.\t.\t.\tAD\t10,10\t20,0
+tig:1-10\t7\t.\tA\tG\t.\t.\t.\tAD\t20,0\t10,10
+"""
+
+
+@pytest.mark.parametrize(
+    "region, positions",
+    [(None, [2, 7]), ("tig:1-10", [2, 7]), ("{tig:1-10}:1-5", [2]), ("tig:1-10:6-10", [7])],
+)
+@pytest.mark.parametrize("indexed", [False, True])
+def test_contig_names_with_colon(tmp_path, monkeypatch, region, positions, indexed):
+    import pysam
+
     import tests.conftest as c
 
-    monkeypatch.setattr(c, "CONTIGS", {"chr:1": 10})
-    f = make_bam(tmp_path / "f.bam", [("chr:1", 0, "A", 60)])
-    m = make_bam(tmp_path / "m.bam", [("chr:1", 0, "A", 60)])
-    with pytest.raises(InputError, match="contain ':'"):
-        run_analysis(pool_vcf, "F", "M", f, m, tmp_path / "o", SMALL, plot=False)
+    monkeypatch.setattr(c, "CONTIGS", {"tig:1-10": 10})
+    vcf = tmp_path / "colon.vcf"
+    vcf.write_text(COLON_VCF)
+    if indexed:  # read through the index with pysam, not the whole file
+        vcf = Path(pysam.tabix_index(str(vcf), preset="vcf", csi=True))
+    f = make_bam(tmp_path / "f.bam", [("tig:1-10", 0, "A" * 10, 60)])
+    m = make_bam(tmp_path / "m.bam", [("tig:1-10", 0, "A" * 10, 60)])
+    params = Params(window_size=10, output_resolution=10)
+    out = run_analysis(vcf, "F", "M", f, m, tmp_path / "o", params, region=region, plot=False)
+    sites = pd.read_csv(out.fst_sites, sep="\t")
+    assert set(sites.iloc[:, 0]) == {"tig:1-10"}
+    assert sites.iloc[:, 1].tolist() == positions
 
 
 def test_check_same_contigs():
