@@ -82,6 +82,7 @@ def read_vcf_counts(
         data = allel.read_vcf(
             _region_records(vcf, region) if region else str(vcf),
             fields=[
+                "samples",
                 "variants/CHROM",
                 "variants/POS",
                 "variants/REF",
@@ -98,6 +99,9 @@ def read_vcf_counts(
         return
     if "calldata/AD" not in data:
         raise InputError(f"{vcf} has no AD (allelic depth) field")
+    # scikit-allel returns the samples in their VCF order, not in the order asked for
+    columns = list(data["samples"])
+    female_column, male_column = columns.index(female_sample), columns.index(male_sample)
 
     chrom, pos = data["variants/CHROM"], data["variants/POS"]
     if region:  # also drops records that only overlap the region (e.g. a deletion before it)
@@ -137,7 +141,7 @@ def read_vcf_counts(
     # int64 avoids int16 overflow in depth sums; -1 marks a missing count. Drop unused columns.
     n_alleles = 1 + int(n_alt.max())
     ad = np.clip(ad[snp][:, :, :n_alleles].astype(np.int64), 0, None)
-    f, m = ad[:, 0, :], ad[:, 1, :]
+    f, m = ad[:, female_column, :], ad[:, male_column, :]
     chrom, pos, ref = chrom[snp], pos[snp], ref[snp]
     # group by contig in one pass, contigs in order of appearance, sites in file order
     codes, contigs = pd.factorize(chrom)

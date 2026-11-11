@@ -2,6 +2,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pysam
 import pytest
 
 import pypsass.analysis
@@ -75,6 +76,38 @@ def test_vcf_counts(vcf):
     np.testing.assert_array_equal(t.female, [[10, 0, 0], [3, 4, 5]])
     np.testing.assert_array_equal(t.male, [[5, 5, 0], [0, 0, 12]])
     np.testing.assert_array_equal(tables["chr2"].female[0], [0, 7, 0])
+
+
+def swap_sample_columns(source: Path, dest: Path) -> Path:
+    """The same VCF with the two sample columns in the other order (M before F)."""
+    lines = []
+    for line in source.read_text().splitlines():
+        if not line.startswith("##"):
+            fields = line.split("\t")
+            fields[-2], fields[-1] = fields[-1], fields[-2]
+            line = "\t".join(fields)
+        lines.append(line + "\n")
+    dest.write_text("".join(lines))
+    return dest
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+def test_vcf_counts_follow_sample_names_not_columns(vcf, tmp_path, indexed):
+    swapped = swap_sample_columns(vcf, tmp_path / "swapped.vcf")
+    if indexed:  # --region reads an indexed VCF through pysam
+        swapped = Path(pysam.tabix_index(str(swapped), preset="vcf", force=True))
+    for region in (None, ("chr1", 0, 50)):
+        (t, *_) = read_vcf_counts(swapped, "F", "M", region=region)
+        np.testing.assert_array_equal(t.female, [[10, 0, 0], [3, 4, 5]])
+        np.testing.assert_array_equal(t.male, [[5, 5, 0], [0, 0, 12]])
+
+
+def test_run_does_not_depend_on_the_vcf_sample_order(bams, pool_vcf, tmp_path):
+    swapped = swap_sample_columns(pool_vcf, tmp_path / "swapped.vcf")
+    ref = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "ref", SMALL, plot=False)
+    out = run_analysis(swapped, "F", "M", *bams, tmp_path / "out", SMALL, plot=False)
+    for name in ("windows", "snps", "fst_sites"):
+        assert getattr(out, name).read_text() == getattr(ref, name).read_text()
 
 
 def test_vcf_unknown_sample(vcf):

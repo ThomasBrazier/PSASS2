@@ -52,7 +52,8 @@ range. BAM and VCF must also use the same contigs: the contigs declared in the
 VCF header (`##contig`) must match the BAM header names, and lengths when the VCF gives them. A VCF
 without `##contig` lines is checked on its sites instead.
 
-Inputs: a VCF with an `AD` field containing both pool samples, and one coordinate-sorted, indexed BAM
+Inputs: a VCF with an `AD` field containing both pool samples (found by name, `--female-sample` and
+`--male-sample`, whatever the order of the VCF's sample columns), and one coordinate-sorted, indexed BAM
 per pool (same reference as the VCF). Only SNPs are used: a record with any other allele (indel, MNP, `*`, symbolic) is dropped entirely, even if it also has SNP alleles. By default multiallelic sites are analysed allele by
 allele (REF and every comma-separated ALT keep their own `AD` count); with `--strict-biallelic` only sites
 whose ALT field holds exactly one allele are kept (judged on the VCF, not on which alleles have reads).
