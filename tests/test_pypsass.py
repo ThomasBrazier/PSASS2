@@ -390,15 +390,18 @@ def test_count_reads(tmp_path):
         flags={4: 256, 5: 2048, 6: 4, 7: 1024},
         nh={0: 1, 1: 3},
     )
-    assert count_reads(bam) == ReadCounts(unique=3, multi=2, unmapped=1)
+    assert count_reads(bam) == ReadCounts(unique=3, multi=2, unmapped=1, duplicates=1)
 
 
 def test_qc_report(bams, pool_vcf, tmp_path):
     out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, plot=False)
     lines = out.qc.read_text().splitlines()
     assert "uniquely_mapped\tmulti_mapped\tunmapped\ttotal" in lines[3]
-    assert "female\t2\t0\t0\t2" in lines
-    assert "male\t2\t0\t0\t2" in lines
+    assert (
+        "pool\tuniquely_mapped\tmulti_mapped\tunmapped\ttotal\tduplicates\tduplicates_pct" in lines
+    )
+    assert "female\t2\t0\t0\t2\t0\t0.00" in lines
+    assert "male\t2\t0\t0\t2\t0\t0.00" in lines
     assert "chr1\t50\t0\t0.4\t1" in lines
     assert "chr2\t30\t0\t0\t1" in lines
 
@@ -408,7 +411,7 @@ def test_qc_report_region(bams, pool_vcf, tmp_path):
         pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, region="chr1:1-10", plot=False
     )
     lines = out.qc.read_text().splitlines()
-    assert "female\t2\t0\t0\t2" in lines  # reads are still counted over the whole BAM
+    assert "female\t2\t0\t0\t2\t0\t0.00" in lines  # still counted over the whole BAM
     assert "chr1\t10\t0\t2\t1" in lines
     assert not any(line.startswith("chr2") for line in lines)
 
@@ -519,8 +522,8 @@ def test_run_analysis_mask(bams, pool_vcf, tmp_path):
     lines = out.qc.read_text().splitlines()
     assert f"Mask: {bed}" in lines
     assert "## Reads (whole BAM files, mask not applied)" in lines
-    assert "female\t2\t0\t0\t2" in lines  # read counts ignore the mask
-    assert "male\t2\t0\t0\t2" in lines
+    assert "female\t2\t0\t0\t2\t0\t0.00" in lines  # read counts ignore the mask
+    assert "male\t2\t0\t0\t2\t0\t0.00" in lines
     assert "chr1\t50\t10\t0\t1" in lines
     assert "chr2\t30\t30\tNA\tNA" in lines
 
@@ -915,11 +918,11 @@ def make_chunk_bam(path):
 def test_scan_bam_counts_each_read_once_across_chunks(tmp_path):
     bam = make_chunk_bam(tmp_path / "chunks.bam")
     whole = count_reads(bam)
-    assert whole == ReadCounts(unique=4, multi=1, unmapped=3)
+    assert whole == ReadCounts(unique=4, multi=1, unmapped=3, duplicates=1)
     left = scan_bam(bam, "chr1", 0, 20, count_from=(0, 20))
     right = scan_bam(bam, "chr1", 20, 50, count_from=(20, 50))
     assert left.reads == ReadCounts(unique=1, multi=1, unmapped=0)
-    assert right.reads == ReadCounts(unique=2, multi=0, unmapped=1)
+    assert right.reads == ReadCounts(unique=2, multi=0, unmapped=1, duplicates=1)
     rest = count_reads_in(bam, "chr2") + count_reads_in(bam, None)
     assert left.reads + right.reads + rest == whole
     # depth and MAPQ of the chunks put together are those of the whole contig
@@ -962,7 +965,7 @@ def test_chunked_run_gives_the_same_outputs(tmp_path, pool_vcf, monkeypatch, thr
         for name, text in ref_text.items():
             assert getattr(out, name).read_text() == text, (region, name)
         # reads are counted over the whole BAM, also with a region
-        assert "female\t4\t1\t3\t8" in ref_text["qc"].splitlines()
+        assert "female\t4\t1\t3\t8\t1\t20.00" in ref_text["qc"].splitlines()
 
 
 def test_threads_must_be_positive(bams, pool_vcf, tmp_path):
@@ -987,3 +990,15 @@ def test_progress_can_be_disabled(caplog):
     with caplog.at_level("INFO", logger="pypsass"), Progress([("a", 10)], enabled=False) as p:
         p.chunk_done("a", 10)
     assert "progress" not in caplog.text
+
+
+def test_duplicates_are_reported(tmp_path, pool_vcf, caplog):
+    female = make_chunk_bam(tmp_path / "female.bam")  # 1 duplicate among 5 mapped reads
+    male = make_bam(tmp_path / "male.bam", [("chr1", 0, "A" * 50, 60), ("chr2", 0, "A" * 30, 60)])
+    with caplog.at_level("INFO", logger="pypsass"):
+        run_analysis(pool_vcf, "F", "M", female, male, tmp_path / "o", SMALL, plot=False)
+    assert "female: 1 duplicate reads (20.00% of mapped reads) excluded from depth" in caplog.text
+    assert "male: 0 duplicate reads (0.00% of mapped reads)" in caplog.text
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any(f"no read of {male} is flagged as duplicate" in w for w in warnings)
+    assert not any(str(female) in w for w in warnings)

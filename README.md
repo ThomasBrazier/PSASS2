@@ -103,13 +103,18 @@ log), a line is logged every 5% instead.
 `n_alleles` is the number of alleles of the site in the VCF (REF + ALTs; 2 for a biallelic SNP).
 - `figure/`: the figures (see [Figures](#figures)).
 - `dashboard.html`: the interactive dashboard (see [Dashboard](#dashboard)).
-- `qc_report.txt`: tab-separated read counts per pool (`uniquely_mapped multi_mapped unmapped total`)
+- `qc_report.txt`: tab-separated read counts per pool (`uniquely_mapped multi_mapped unmapped total
+  duplicates duplicates_pct`)
   and mean depth per contig (`contig bases masked_bases female_mean_depth male_mean_depth`).
 
 In the QC report, reads are counted over the whole BAM, even with `--region`, each read once from
 its primary record (the mates of a pair are two reads; duplicates and QC-fail reads are included). A
 mapped read is multi-mapped if its `NH` tag is above 1 or, without that tag, if its mapping quality
-is 0. Read counts ignore `--mask`. Mean depth is over the analysed, unmasked bases of each contig
+is 0. `duplicates` are the mapped reads flagged as duplicates (flag 0x400, e.g. by `samtools markdup`),
+also counted as uniquely or multi-mapped, and `duplicates_pct` is their percentage of the mapped reads.
+Duplicates are excluded from depth and MAPQ; their number per pool is also logged. pyPSASS does not
+detect duplicates itself: it warns when a BAM has no flagged duplicate, as duplicates were then
+probably not marked. Read counts ignore `--mask`. Mean depth is over the analysed, unmasked bases of each contig
 (the region, if given) with the same filters as the depth columns of `windows.tsv`, including
 `--min-map-quality` (`NA` for a fully masked contig).
 

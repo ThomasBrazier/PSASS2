@@ -17,11 +17,20 @@ _EXCLUDE_FLAGS = pysam.FUNMAP | pysam.FSECONDARY | pysam.FQCFAIL | pysam.FDUP | 
 
 @dataclass(frozen=True)
 class ReadCounts:
-    """Number of reads of a BAM file by mapping status."""
+    """Number of reads of a BAM file by mapping status.
+
+    ``duplicates`` are the mapped reads flagged as duplicate (0x400, e.g. by ``samtools markdup``),
+    also counted in ``unique`` or ``multi``; they are left out of depth and MAPQ.
+    """
 
     unique: int
     multi: int
     unmapped: int
+    duplicates: int = 0
+
+    @property
+    def mapped(self) -> int:
+        return self.unique + self.multi
 
     @property
     def total(self) -> int:
@@ -29,7 +38,10 @@ class ReadCounts:
 
     def __add__(self, other: ReadCounts) -> ReadCounts:
         return ReadCounts(
-            self.unique + other.unique, self.multi + other.multi, self.unmapped + other.unmapped
+            self.unique + other.unique,
+            self.multi + other.multi,
+            self.unmapped + other.unmapped,
+            self.duplicates + other.duplicates,
         )
 
 
@@ -122,8 +134,8 @@ def read_depth(
 ) -> np.ndarray:
     """Per-base read depth over the 0-based half-open interval ``[start, end)`` of ``contig``.
 
-    Unmapped, secondary, supplementary, QC-fail and duplicate reads are ignored, as are
-    reads below ``min_mapq``. A read counts on its aligned bases (CIGAR M, = and X).
+    Unmapped, secondary, supplementary, QC-fail and duplicate (flag 0x400) reads are ignored, as
+    are reads below ``min_mapq``. A read counts on its aligned bases (CIGAR M, = and X).
     """
     return scan_bam(path, contig, start, end, min_mapq).depth
 
@@ -153,7 +165,7 @@ class _ReadCounter:
     """Counts reads by mapping status, as ``count_reads`` does."""
 
     def __init__(self) -> None:
-        self.unique = self.multi = self.unmapped = 0
+        self.unique = self.multi = self.unmapped = self.duplicates = 0
 
     def add(self, r: pysam.AlignedSegment) -> None:
         flag = r.flag
@@ -161,13 +173,16 @@ class _ReadCounter:
             return
         if flag & pysam.FUNMAP:
             self.unmapped += 1
-        elif int(r.get_tag("NH")) > 1 if r.has_tag("NH") else r.mapping_quality == 0:
+            return
+        if int(r.get_tag("NH")) > 1 if r.has_tag("NH") else r.mapping_quality == 0:
             self.multi += 1
         else:
             self.unique += 1
+        if flag & pysam.FDUP:
+            self.duplicates += 1
 
     def counts(self) -> ReadCounts:
-        return ReadCounts(self.unique, self.multi, self.unmapped)
+        return ReadCounts(self.unique, self.multi, self.unmapped, self.duplicates)
 
 
 class _BlockSums:
@@ -266,7 +281,8 @@ def count_reads(path: Path) -> ReadCounts:
 
     A mapped read is multi-mapped if its ``NH`` tag is above 1 or, without that tag, if its
     mapping quality is 0 (aligners such as BWA and minimap2 write no ``NH``). Duplicate and
-    QC-fail reads are counted, unlike in ``read_depth``.
+    QC-fail reads are counted, unlike in ``read_depth``; the mapped duplicates are also counted
+    on their own, in ``duplicates``.
     """
     counter = _ReadCounter()
     with _open(path) as af:

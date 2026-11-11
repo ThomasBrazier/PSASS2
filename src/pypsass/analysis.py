@@ -429,6 +429,28 @@ def check_same_contigs(bam: dict[str, int], vcf: dict[str, int | None]) -> None:
         )
 
 
+def _duplicate_pct(c: ReadCounts) -> float:
+    """Duplicates as a percentage of the mapped reads (NaN without mapped reads)."""
+    return 100 * c.duplicates / c.mapped if c.mapped else np.nan
+
+
+def _report_duplicates(reads: dict[str, ReadCounts], bams: dict[str, Path]) -> None:
+    """Log the duplicates left out of depth and MAPQ; warn if a BAM has none flagged."""
+    for pool, c in reads.items():
+        if not c.mapped:
+            continue
+        log.info(
+            "%s: %s duplicate reads (%.2f%% of mapped reads) excluded from depth and MAPQ",
+            pool, f"{c.duplicates:,}", _duplicate_pct(c),
+        )  # fmt: skip
+        if c.duplicates == 0:
+            log.warning(
+                "no read of %s is flagged as duplicate: duplicates were probably not marked "
+                "(samtools markdup), so they count in depth and MAPQ",
+                bams[pool],
+            )
+
+
 def write_qc_report(
     path: Path,
     reads: dict[str, ReadCounts],
@@ -448,6 +470,8 @@ def write_qc_report(
                 "multi_mapped": c.multi,
                 "unmapped": c.unmapped,
                 "total": c.total,
+                "duplicates": c.duplicates,
+                "duplicates_pct": _duplicate_pct(c),
             }
             for pool, c in reads.items()
         ]
@@ -459,7 +483,7 @@ def write_qc_report(
             fh.write(f"Mask: {mask}\n")
         reads_scope = "whole BAM files, mask not applied" if mask is not None else "whole BAM files"
         fh.write(f"\n## Reads ({reads_scope})\n")
-        read_table.to_csv(fh, sep="\t", index=False)
+        read_table.to_csv(fh, sep="\t", index=False, float_format="%.2f", na_rep="NA")
         fh.write(f"\n## Mean depth per contig ({scope})\n")
         depths.to_csv(fh, sep="\t", index=False, float_format="%.6g", na_rep="NA")
 
@@ -820,6 +844,7 @@ def run_analysis(
         results, reads = _analyse_chunks(
             tasks, bams, _unscanned_parts(lengths, bounds), threads, progress
         )
+    _report_duplicates(reads, bams)
 
     windows = add_relative_depth(pd.concat([r.windows for r in results], ignore_index=True))
     snps = _concat_or_empty([r.snps for r in results if r.snps is not None], SNP_COLUMNS)
