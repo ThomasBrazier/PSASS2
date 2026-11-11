@@ -81,7 +81,13 @@ class BedMask:
         """Whether each base of the 0-based half-open interval ``[lo, hi)`` is masked."""
         out = np.zeros(hi - lo, dtype=bool)
         if contig in self.intervals:
-            for start, end in zip(*self.intervals[contig], strict=True):
-                if start < hi and end > lo:
-                    out[max(start, lo) - lo : min(end, hi) - lo] = True
+            starts, ends = self.intervals[contig]
+            # the intervals are sorted and disjoint: those overlapping [lo, hi) are contiguous
+            first, last = np.searchsorted(ends, lo, "right"), np.searchsorted(starts, hi, "left")
+            for start, end in zip(starts[first:last], ends[first:last], strict=True):
+                out[max(start, lo) - lo : min(end, hi) - lo] = True
         return out
+
+    def only(self, contig: str) -> BedMask:
+        """The mask of ``contig`` alone (smaller to send to a worker process)."""
+        return BedMask({contig: self.intervals[contig]} if contig in self.intervals else {})

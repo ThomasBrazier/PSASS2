@@ -44,6 +44,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-plot", action="store_true", help="skip the figures and dashboard (no R needed)"
     )
     o.add_argument(
+        "--no-progress", action="store_true", help="do not show the progress of the analysis"
+    )
+    o.add_argument(
         "--figure-contigs",
         type=int,
         default=D.figure_contigs,
@@ -52,6 +55,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     a = p.add_argument_group("analysis")
+    a.add_argument(
+        "-t",
+        "--threads",
+        type=int,
+        default=1,
+        help="number of processes analysing chunks of the contigs in parallel; each also uses a "
+        "thread to decompress the BAM files (default: %(default)s)",
+    )
     a.add_argument(
         "--strict-biallelic",
         action="store_true",
@@ -97,6 +108,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             plot=not args.no_plot,
             strict_biallelic=args.strict_biallelic,
             mask=args.mask,
+            threads=args.threads,
+            progress=not args.no_progress,
         )
     except InputError as exc:
         print(f"pypsass: error: {exc}", file=sys.stderr)

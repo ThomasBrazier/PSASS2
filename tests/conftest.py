@@ -8,12 +8,14 @@ CONTIGS = {"chr1": 50, "chr2": 30}
 
 def make_bam(
     path: Path,
-    reads: list[tuple[str, int, str, int]],
+    reads: list[tuple[str | None, int, str, int]],
     flags: dict[int, int] | None = None,
     nh: dict[int, int] | None = None,
     cigars: dict[int, str] | None = None,
 ) -> Path:
     """reads: (contig, 0-based start, sequence, mapq). Writes a sorted, indexed BAM.
+
+    A read without a contig is unplaced and unmapped.
 
     ``flags``, ``nh`` and ``cigars`` give the SAM flag, NH tag and CIGAR of some reads, by index
     in ``reads``.
@@ -29,11 +31,14 @@ def make_bam(
             a = pysam.AlignedSegment()
             a.query_name = f"r{i}"
             a.query_sequence = seq
-            a.flag = (flags or {}).get(i, 0)
-            a.reference_id = names.index(contig)
-            a.reference_start = start
-            a.mapping_quality = mapq
-            a.cigarstring = (cigars or {}).get(i, f"{len(seq)}M")
+            if contig is None:
+                a.flag, a.reference_id, a.reference_start, a.mapping_quality = 4, -1, -1, 0
+            else:
+                a.flag = (flags or {}).get(i, 0)
+                a.reference_id = names.index(contig)
+                a.reference_start = start
+                a.mapping_quality = mapq
+                a.cigarstring = (cigars or {}).get(i, f"{len(seq)}M")
             a.query_qualities = pysam.qualitystring_to_array("I" * len(seq))
             if nh and i in nh:
                 a.set_tag("NH", nh[i])

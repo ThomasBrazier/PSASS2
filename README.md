@@ -6,7 +6,8 @@ pyPSASS compares a female pool and a male pool and looks for sex-linked regions.
 `pypsass`, runs the whole analysis** (there are no subcommands):
 
 - allele counts and frequencies come from the **VCF** (`AD` field, one sample per pool);
-- read depth comes from the two **BAM** files, and is used only for depth ratios and the figures.
+- read depth comes from the two **BAM** files, and is used only for depth ratios and the figures. A
+  read counts on its aligned bases (CIGAR `M`, `=` and `X`; not on deletions or skipped bases).
 
 ## Install
 
@@ -71,6 +72,15 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 | `--min-map-quality` | 0 | minimum mapping quality of the reads used for depth and MAPQ |
 | `--figure-contigs` | 10 | number of contigs with their own figure (0 for none) |
 | `--no-plot` | | skip the figures and dashboard (no R needed) |
+| `-t`, `--threads` | 1 | processes analysing chunks of the contigs in parallel (see below) |
+| `--no-progress` | | do not show the progress of the analysis |
+
+Contigs are analysed in chunks of about 5 Mb. With `--threads N`, N processes analyse chunks at the
+same time. Each one also uses a thread to decompress the BAM files and needs a few hundred MB of
+memory. The outputs are the same for any `--threads`. The VCF is read once, before the chunks, so
+its size sets most of the memory of the main process. On a terminal, a progress bar shows the
+contigs done and the share of the genome length analysed. Without a terminal (e.g. in a cluster job
+log), a line is logged every 5% instead.
 
 ## Outputs (in the output directory)
 

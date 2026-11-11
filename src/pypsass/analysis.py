@@ -3,26 +3,33 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+import multiprocessing
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import Executor, ProcessPoolExecutor, as_completed
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, TypeVar
 
 import numpy as np
 import pandas as pd
+from tqdm.contrib.logging import logging_redirect_tqdm
 
 from .bam import (
     BaseMapq,
     ReadCounts,
     contig_lengths,
-    count_reads,
+    count_reads_in,
     parse_region,
-    read_depth,
-    read_mapq,
+    scan_bam,
 )
 from .counts import ContigCounts, InputError
 from .figures import check_r, render_dashboard, render_figures
 from .mask import BedMask
+from .progress import Progress
 from .vcf import read_vcf_counts, vcf_contigs
+
+R = TypeVar("R")
 
 log = logging.getLogger("pypsass")
 
@@ -275,8 +282,12 @@ def window_frame(
     masked: np.ndarray | None = None,
     mapq_f: BaseMapq | None = None,
     mapq_m: BaseMapq | None = None,
+    starts_end: int | None = None,
 ) -> pd.DataFrame:
     """Sliding windows of ``window_size`` every ``output_resolution`` bp over ``[lo, hi)``.
+
+    With ``starts_end``, only the windows starting before it are made (the windows of one chunk
+    of a contig); their data and their end, clipped at ``hi``, still come from ``[lo, hi)``.
 
     ``depth_f``/``depth_m`` are per-base depths over ``[lo, hi)``. ``masked`` flags the bases
     of ``[lo, hi)`` left out of depth and diversity; masked sites must already be absent from
@@ -286,7 +297,7 @@ def window_frame(
     A pool's nucleotide diversity is its summed site heterozygosity divided by its callable
     bases (read depth >= ``min_depth``), so bases without a VCF site count as invariant.
     """
-    starts = np.arange(lo, hi, p.output_resolution)
+    starts = np.arange(lo, hi if starts_end is None else min(starts_end, hi), p.output_resolution)
     ends = np.minimum(starts + p.window_size, hi)
     if masked is None:
         masked = np.zeros(hi - lo, dtype=bool)
@@ -505,63 +516,222 @@ def _read_site_tables(
     return tables
 
 
-def _mean_depth_row(
-    contig: str, masked: np.ndarray, depth_f: np.ndarray, depth_m: np.ndarray
-) -> dict[str, object]:
-    """QC row: mean depth of each pool over the unmasked bases of a contig."""
-    unmasked = ~masked
-    return {
-        "contig": contig,
-        "bases": len(masked),
-        "masked_bases": int(masked.sum()),
-        "female_mean_depth": depth_f[unmasked].mean() if unmasked.any() else np.nan,
-        "male_mean_depth": depth_m[unmasked].mean() if unmasked.any() else np.nan,
-    }
+CHUNK_BP = 5_000_000  # contigs are analysed in chunks of about this size, in parallel
 
 
 @dataclass(frozen=True)
-class ContigResult:
+class ChunkTask:
+    """One chunk of a contig to analyse: the windows starting in ``[c0, c1)``.
+
+    Its data cover ``[c0, data_hi)``, the bases of those windows. Sites, QC depth and read counts
+    are those of ``[c0, c1)`` only, so that adjacent chunks never count anything twice.
+    """
+
+    contig: str
+    c0: int
+    c1: int
+    data_hi: int
+    counts: ContigCounts | None  # the VCF sites of [c0, data_hi)
+    bams: tuple[Path, Path]
+    bed: BedMask | None
+    params: Params
+
+
+@dataclass(frozen=True)
+class DepthSums:
+    """Sums for the QC mean depth of a contig over its unmasked bases, from its chunks."""
+
+    bases: int
+    masked: int
+    female: int
+    male: int
+
+    def __add__(self, other: DepthSums) -> DepthSums:
+        return DepthSums(
+            self.bases + other.bases,
+            self.masked + other.masked,
+            self.female + other.female,
+            self.male + other.male,
+        )
+
+    def row(self, contig: str) -> dict[str, object]:
+        unmasked = self.bases - self.masked
+        return {
+            "contig": contig,
+            "bases": self.bases,
+            "masked_bases": self.masked,
+            "female_mean_depth": self.female / unmasked if unmasked else np.nan,
+            "male_mean_depth": self.male / unmasked if unmasked else np.nan,
+        }
+
+
+@dataclass(frozen=True)
+class ChunkResult:
     windows: pd.DataFrame
-    depth_row: dict[str, object]
-    snps: pd.DataFrame | None  # None when the contig has no pool-specific SNP
-    fst_sites: pd.DataFrame | None  # None when the contig has no VCF site
+    depth: DepthSums
+    reads: tuple[ReadCounts, ReadCounts]  # (female, male) reads starting in [c0, c1)
+    snps: pd.DataFrame | None  # None when the chunk has no pool-specific SNP
+    fst_sites: pd.DataFrame | None  # None when the chunk has no VCF site
 
 
-def _analyse_contig(
-    contig: str,
-    lo: int,
-    hi: int,
-    counts: ContigCounts | None,
+def _chunk_tasks(
+    bounds: dict[str, tuple[int, int]],
+    tables: dict[str, ContigCounts],
     bams: tuple[Path, Path],
     bed: BedMask | None,
     params: Params,
-) -> ContigResult:
-    """Windows, mean depths, pool-specific SNPs and Fst sites of ``[lo, hi)`` of one contig."""
-    female_bam, male_bam = bams
-    q = params.min_map_quality
-    depth_f, depth_m = (
-        read_depth(female_bam, contig, lo, hi, q),
-        read_depth(male_bam, contig, lo, hi, q),
+) -> list[ChunkTask]:
+    """Split each contig's range into chunks of about ``CHUNK_BP``.
+
+    The chunk size is a multiple of the output resolution, so that the windows of all chunks stay
+    on the grid of the contig's windows.
+    """
+    step = max(1, CHUNK_BP // params.output_resolution) * params.output_resolution
+    tasks = []
+    for contig, (lo, hi) in bounds.items():
+        counts = tables.get(contig)
+        contig_bed = bed.only(contig) if bed is not None else None
+        for c0 in range(lo, hi, step):
+            c1 = min(c0 + step, hi)
+            data_hi = min(c1 + params.window_size, hi)
+            sites = None
+            if counts is not None:
+                pos0 = counts.pos - 1
+                sites = counts.subset((pos0 >= c0) & (pos0 < data_hi))
+            tasks.append(ChunkTask(contig, c0, c1, data_hi, sites, bams, contig_bed, params))
+    return tasks
+
+
+def _depth_sums(
+    core: int, masked: np.ndarray, depth_f: np.ndarray, depth_m: np.ndarray
+) -> DepthSums:
+    """QC depth sums over the first ``core`` bases."""
+    unmasked = ~masked[:core]
+    return DepthSums(
+        bases=core,
+        masked=int(core - unmasked.sum()),
+        female=int(depth_f[:core][unmasked].sum()),
+        male=int(depth_m[:core][unmasked].sum()),
     )
-    mapq_f, mapq_m = (
-        read_mapq(female_bam, contig, lo, hi, q),
-        read_mapq(male_bam, contig, lo, hi, q),
+
+
+def _analyse_chunk(task: ChunkTask) -> ChunkResult:
+    """Windows, QC depth, read counts, pool-specific SNPs and Fst sites of one chunk."""
+    contig, c0, c1, hi, params = task.contig, task.c0, task.c1, task.data_hi, task.params
+    female, male = (
+        scan_bam(bam, contig, c0, hi, params.min_map_quality, count_from=(c0, c1), io_threads=1)
+        for bam in task.bams
     )
+    counts = task.counts if task.counts is not None and len(task.counts) > 0 else None
     stats = site_stats(counts, params) if counts is not None else None
-    masked = bed.bases(contig, lo, hi) if bed is not None else np.zeros(hi - lo, dtype=bool)
-    windows = window_frame(contig, lo, hi, stats, depth_f, depth_m, params, masked, mapq_f, mapq_m)
-    depth_row = _mean_depth_row(contig, masked, depth_f, depth_m)
+    masked = task.bed.bases(contig, c0, hi) if task.bed is not None else np.zeros(hi - c0, bool)
+    windows = window_frame(
+        contig, c0, hi, stats, female.depth, male.depth, params, masked,
+        female.mapq, male.mapq, starts_end=c1,
+    )  # fmt: skip
+    depth = _depth_sums(c1 - c0, masked, female.depth, male.depth)
+    reads = (female.reads, male.reads)
     if stats is None:
-        return ContigResult(windows, depth_row, snps=None, fst_sites=None)
-    sites_f, sites_m = site_mapq(stats.pos, lo, mapq_f), site_mapq(stats.pos, lo, mapq_m)
+        return ChunkResult(windows, depth, reads, snps=None, fst_sites=None)
+    sites_f, sites_m = site_mapq(stats.pos, c0, female.mapq), site_mapq(stats.pos, c0, male.mapq)
     snps = snp_frame(stats, sites_f, sites_m)
-    return ContigResult(
+    fst_sites = fst_frame(stats, params.min_fst, sites_f, sites_m)
+    # the sites beyond c1 belong to the next chunk; they were only needed for this one's windows
+    snps = snps[snps["pos"] <= c1].reset_index(drop=True)
+    fst_sites = fst_sites[fst_sites["pos"] <= c1].reset_index(drop=True)
+    return ChunkResult(
         windows,
-        depth_row,
+        depth,
+        reads,
         # an empty SNP table would make the concatenated columns non-numeric
         snps=snps if len(snps) > 0 else None,
-        fst_sites=fst_frame(stats, params.min_fst, sites_f, sites_m),
+        fst_sites=fst_sites,
     )
+
+
+Part = tuple[str | None, int, int | None]  # (contig, start, end) for count_reads_in
+
+
+def _unscanned_parts(lengths: dict[str, int], bounds: dict[str, tuple[int, int]]) -> list[Part]:
+    """The parts of the BAM files whose reads no chunk counts.
+
+    These are the unplaced reads, and the contigs (or the flanks of the region) outside the
+    analysis: the QC read counts always describe the whole files.
+    """
+    parts: list[Part] = [(None, 0, None)]
+    for contig, length in lengths.items():
+        lo, hi = bounds.get(contig, (length, length))
+        if lo > 0:
+            parts.append((contig, 0, lo))
+        if hi < length:
+            parts.append((contig, hi, length))
+    return parts
+
+
+def _count_part(path: Path, part: Part) -> ReadCounts:
+    return count_reads_in(path, *part)
+
+
+def _completed(
+    pool: Executor | None, fn: Callable[..., R], args: list[tuple[Any, ...]]
+) -> Iterator[tuple[int, R]]:
+    """``(index, fn(*args[index]))`` for every argument tuple, as the calls finish.
+
+    With a pool, all calls are submitted at once, before the results are consumed. Without one,
+    each call runs here, in order, when its result is consumed.
+    """
+    if pool is None:
+        return ((i, fn(*a)) for i, a in enumerate(args))
+    futures = {pool.submit(fn, *a): i for i, a in enumerate(args)}
+
+    def results() -> Iterator[tuple[int, R]]:
+        try:
+            for future in as_completed(futures):
+                yield futures[future], future.result()
+        finally:  # on an error, do not start the calls still waiting
+            for future in futures:
+                future.cancel()
+
+    return results()
+
+
+def _process_pool(threads: int) -> AbstractContextManager[Executor | None]:
+    if threads <= 1:
+        return nullcontext()
+    # spawn: forking a process that runs threads (htslib, tqdm) is not safe
+    return ProcessPoolExecutor(threads, mp_context=multiprocessing.get_context("spawn"))
+
+
+def _analyse_chunks(
+    tasks: list[ChunkTask],
+    bams: dict[str, Path],
+    parts: list[Part],
+    threads: int,
+    progress: bool,
+) -> tuple[list[ChunkResult], dict[str, ReadCounts]]:
+    """Run the chunks, and the read counts of the ``parts`` the chunks do not scan.
+
+    Return the chunk results in the order of ``tasks``, and the read counts of each pool.
+    """
+    results: dict[int, ChunkResult] = {}
+    reads = {pool: ReadCounts(0, 0, 0) for pool in bams}
+    count_args = [(pool, part) for pool in bams for part in parts]
+    with (
+        _process_pool(threads) as pool,
+        Progress([(t.contig, t.c1 - t.c0) for t in tasks], enabled=progress) as bar,
+    ):
+        # submitted first: the unplaced reads can take as long as a chunk
+        counted = _completed(pool, _count_part, [(bams[b], part) for b, part in count_args])
+        for i, result in _completed(pool, _analyse_chunk, [(t,) for t in tasks]):
+            results[i] = result
+            bar.chunk_done(tasks[i].contig, tasks[i].c1 - tasks[i].c0)
+        for i, counts in counted:
+            reads[count_args[i][0]] += counts
+    ordered = [results[i] for i in range(len(tasks))]
+    for result in ordered:
+        reads["female"] += result.reads[0]
+        reads["male"] += result.reads[1]
+    return ordered, reads
 
 
 def _concat_or_empty(frames: list[pd.DataFrame], columns: list[str]) -> pd.DataFrame:
@@ -616,8 +786,17 @@ def run_analysis(
     plot: bool = True,
     strict_biallelic: bool = False,
     mask: Path | None = None,
+    threads: int = 1,
+    progress: bool = True,
 ) -> Outputs:
-    """Run the whole analysis: allele statistics from the VCF, read depth from the BAMs."""
+    """Run the whole analysis: allele statistics from the VCF, read depth from the BAMs.
+
+    ``threads`` processes analyse chunks of the contigs in parallel; the results do not depend on
+    it. They are started with ``spawn``, so a script calling this with ``threads > 1`` needs an
+    ``if __name__ == "__main__":`` guard. ``progress`` shows the progress on stderr.
+    """
+    if threads < 1:
+        raise InputError("--threads must be at least 1")
     if plot:
         check_r()
     lengths = contig_lengths(female_bam)
@@ -631,11 +810,15 @@ def run_analysis(
         vcf, female_sample, male_sample, vcf_region, strict_biallelic, lengths, bed
     )
 
-    results = []
-    for contig, (lo, hi) in bounds.items():
-        log.info("analysing %s", contig)
-        results.append(
-            _analyse_contig(contig, lo, hi, tables.get(contig), (female_bam, male_bam), bed, params)
+    tasks = _chunk_tasks(bounds, tables, (female_bam, male_bam), bed, params)
+    log.info(
+        "analysing %d contig(s), %s bp, in %d chunk(s) with %d process(es)",
+        len(bounds), f"{sum(hi - lo for lo, hi in bounds.values()):,}", len(tasks), threads,
+    )  # fmt: skip
+    bams = {"female": female_bam, "male": male_bam}
+    with logging_redirect_tqdm():
+        results, reads = _analyse_chunks(
+            tasks, bams, _unscanned_parts(lengths, bounds), threads, progress
         )
 
     windows = add_relative_depth(pd.concat([r.windows for r in results], ignore_index=True))
@@ -643,14 +826,17 @@ def run_analysis(
     fst_sites = _concat_or_empty(
         [r.fst_sites for r in results if r.fst_sites is not None], FST_COLUMNS
     )
+    depth: dict[str, DepthSums] = {}
+    for task, result in zip(tasks, results, strict=True):
+        previous = depth.get(task.contig)
+        depth[task.contig] = result.depth if previous is None else previous + result.depth
+    depth_rows = pd.DataFrame([sums.row(contig) for contig, sums in depth.items()])
 
     output_dir.mkdir(parents=True, exist_ok=True)
     out = _output_paths(output_dir, plot)
     _write_tsv(windows, out.windows)
     _write_tsv(snps, out.snps)
     _write_tsv(fst_sites, out.fst_sites)
-    log.info("counting reads for the QC report")
-    reads = {"female": count_reads(female_bam), "male": count_reads(male_bam)}
-    write_qc_report(out.qc, reads, pd.DataFrame([r.depth_row for r in results]), region, mask)
+    write_qc_report(out.qc, reads, depth_rows, region, mask)
     _render_graphics(out, bounds, params, region)
     return out

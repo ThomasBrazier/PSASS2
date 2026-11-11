@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import pypsass.analysis
 from pypsass.analysis import (
     Params,
     check_same_contigs,
@@ -11,10 +12,19 @@ from pypsass.analysis import (
     site_stats,
     window_frame,
 )
-from pypsass.bam import ReadCounts, count_reads, parse_region, read_depth, read_mapq
+from pypsass.bam import (
+    ReadCounts,
+    count_reads,
+    count_reads_in,
+    parse_region,
+    read_depth,
+    read_mapq,
+    scan_bam,
+)
 from pypsass.cli import main
 from pypsass.counts import InputError
 from pypsass.mask import BedMask
+from pypsass.progress import Progress
 from pypsass.vcf import read_vcf_counts
 
 from .conftest import make_bam
@@ -881,3 +891,99 @@ def test_pca_in_windows_tsv(bams, pool_vcf, tmp_path):
     assert 0.5 <= values["chr1"] <= 1
     assert np.isnan(values["chr2"])  # a single site
     assert 0 <= win.set_index("contig").loc["chr1", "shared_axis_var"] <= 1
+
+
+def make_chunk_bam(path):
+    """Reads on both sides of chr1:20, one spanning it, and placed and unplaced unmapped reads."""
+    return make_bam(
+        path,
+        [
+            ("chr1", 0, "A" * 10, 60),  # 0
+            ("chr1", 15, "A" * 10, 0),  # 1: spans chr1:20, multi-mapped (MAPQ 0)
+            ("chr1", 25, "A" * 10, 60),  # 2
+            ("chr1", 25, "A" * 10, 60),  # 3: duplicate, counted but no depth
+            ("chr1", 30, "A" * 10, 60),  # 4: unmapped, placed at its mate's position
+            ("chr2", 0, "A" * 10, 60),  # 5: secondary, not counted
+            ("chr2", 5, "A" * 10, 60),  # 6
+            (None, 0, "A" * 10, 0),  # 7: unplaced unmapped
+            (None, 0, "A" * 10, 0),  # 8: unplaced unmapped
+        ],
+        flags={3: 1024, 4: 4, 5: 256},
+    )
+
+
+def test_scan_bam_counts_each_read_once_across_chunks(tmp_path):
+    bam = make_chunk_bam(tmp_path / "chunks.bam")
+    whole = count_reads(bam)
+    assert whole == ReadCounts(unique=4, multi=1, unmapped=3)
+    left = scan_bam(bam, "chr1", 0, 20, count_from=(0, 20))
+    right = scan_bam(bam, "chr1", 20, 50, count_from=(20, 50))
+    assert left.reads == ReadCounts(unique=1, multi=1, unmapped=0)
+    assert right.reads == ReadCounts(unique=2, multi=0, unmapped=1)
+    rest = count_reads_in(bam, "chr2") + count_reads_in(bam, None)
+    assert left.reads + right.reads + rest == whole
+    # depth and MAPQ of the chunks put together are those of the whole contig
+    full = scan_bam(bam, "chr1", 0, 50)
+    np.testing.assert_array_equal(np.concatenate([left.depth, right.depth]), full.depth)
+    np.testing.assert_array_equal(
+        np.concatenate([left.mapq.total, right.mapq.total]), full.mapq.total
+    )
+    np.testing.assert_array_equal(full.depth, read_depth(bam, "chr1", 0, 50))
+    assert full.reads == ReadCounts(0, 0, 0)  # nothing counted without count_from
+
+
+def test_window_frame_starts_end():
+    d = np.ones(100)
+    p = Params(window_size=40, output_resolution=30)
+    whole = window_frame("c", 0, 100, None, d, d, p)
+    part = window_frame("c", 30, 100, None, d[30:], d[30:], p, starts_end=61)
+    assert part["start"].tolist() == [31, 61]
+    pd.testing.assert_frame_equal(part, whole.iloc[1:3].reset_index(drop=True))
+
+
+@pytest.mark.parametrize("threads", [1, 2])
+def test_chunked_run_gives_the_same_outputs(tmp_path, pool_vcf, monkeypatch, threads):
+    female = make_chunk_bam(tmp_path / "female.bam")
+    male = make_bam(tmp_path / "male.bam", [("chr1", 0, "A" * 50, 60), ("chr2", 0, "A" * 30, 60)])
+    bed = write_bed(tmp_path, "chr1\t18\t23\n")
+    params = Params(min_depth=2, window_size=20, output_resolution=10)
+    for region in (None, "chr1:5-44"):
+        ref = run_analysis(
+            pool_vcf, "F", "M", female, male, tmp_path / "ref", params,
+            region=region, plot=False, mask=bed,
+        )  # fmt: skip
+        ref_text = {k: getattr(ref, k).read_text() for k in ("windows", "snps", "fst_sites", "qc")}
+        with monkeypatch.context() as m:
+            m.setattr(pypsass.analysis, "CHUNK_BP", 10)  # chunks of 10 bp, windows of 20
+            out = run_analysis(
+                pool_vcf, "F", "M", female, male, tmp_path / "chunked", params,
+                region=region, plot=False, mask=bed, threads=threads,
+            )  # fmt: skip
+        for name, text in ref_text.items():
+            assert getattr(out, name).read_text() == text, (region, name)
+        # reads are counted over the whole BAM, also with a region
+        assert "female\t4\t1\t3\t8" in ref_text["qc"].splitlines()
+
+
+def test_threads_must_be_positive(bams, pool_vcf, tmp_path):
+    with pytest.raises(InputError, match="--threads"):
+        run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, plot=False, threads=0)
+
+
+def test_progress_counts_contigs_when_all_their_chunks_are_done(caplog):
+    chunks = [("a", 50), ("b", 30), ("a", 20)]
+    with caplog.at_level("INFO", logger="pypsass"), Progress(chunks) as progress:
+        progress.chunk_done("a", 50)
+        assert (progress.contigs_done, progress.bp_done) == (0, 50)
+        progress.chunk_done("b", 30)
+        progress.chunk_done("a", 20)
+        assert (progress.contigs_done, progress.n_contigs, progress.fraction) == (2, 2, 1.0)
+    # without a terminal (as under pytest), progress is logged
+    assert "progress: contig 0/2, 50.0% of 100 bp" in caplog.text
+    assert "progress: contig 2/2, 100.0% of 100 bp" in caplog.text
+
+
+def test_progress_can_be_disabled(caplog):
+    with caplog.at_level("INFO", logger="pypsass"), Progress([("a", 10)], enabled=False) as p:
+        p.chunk_done("a", 10)
+    assert "progress" not in caplog.text

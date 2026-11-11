@@ -11,7 +11,7 @@ import pysam
 
 from .counts import InputError
 
-_FLUSH_EDGES = 1_000_000  # bounds the memory of read_mapq
+_FLUSH_BLOCKS = 1_000_000  # bounds the memory of scan_bam
 _EXCLUDE_FLAGS = pysam.FUNMAP | pysam.FSECONDARY | pysam.FQCFAIL | pysam.FDUP | pysam.FSUPPLEMENTARY
 
 
@@ -26,6 +26,11 @@ class ReadCounts:
     @property
     def total(self) -> int:
         return self.unique + self.multi + self.unmapped
+
+    def __add__(self, other: ReadCounts) -> ReadCounts:
+        return ReadCounts(
+            self.unique + other.unique, self.multi + other.multi, self.unmapped + other.unmapped
+        )
 
 
 @dataclass(frozen=True)
@@ -84,11 +89,11 @@ def _parse_span(span: str, region: str) -> tuple[int, int]:
     return start - 1, end
 
 
-def _open(path: Path) -> pysam.AlignmentFile:
+def _open(path: Path, io_threads: int = 0) -> pysam.AlignmentFile:
     if not path.exists():
         raise InputError(f"file not found: {path}")
     try:
-        af = pysam.AlignmentFile(str(path), "rb")
+        af = pysam.AlignmentFile(str(path), "rb", threads=max(1, io_threads + 1))
     except (ValueError, OSError) as exc:
         raise InputError(f"cannot open alignment file {path}: {exc}") from exc
     if not af.has_index():
@@ -118,18 +123,9 @@ def read_depth(
     """Per-base read depth over the 0-based half-open interval ``[start, end)`` of ``contig``.
 
     Unmapped, secondary, supplementary, QC-fail and duplicate reads are ignored, as are
-    reads below ``min_mapq``.
+    reads below ``min_mapq``. A read counts on its aligned bases (CIGAR M, = and X).
     """
-    with _open(path) as af:
-        _require_contig(af, contig, path)
-        a, c, g, t = af.count_coverage(
-            contig,
-            start,
-            end,
-            quality_threshold=0,
-            read_callback=lambda r: not (r.flag & _EXCLUDE_FLAGS) and r.mapping_quality >= min_mapq,
-        )
-    return (np.array(a) + np.array(c) + np.array(g) + np.array(t)).astype(np.int64)
+    return scan_bam(path, contig, start, end, min_mapq).depth
 
 
 def read_mapq(path: Path, contig: str, start: int, end: int, min_mapq: int = 0) -> BaseMapq:
@@ -138,35 +134,131 @@ def read_mapq(path: Path, contig: str, start: int, end: int, min_mapq: int = 0) 
     Uses the reads counted by ``read_depth``. Deleted and skipped reference bases count for
     no read.
     """
-    size = end - start
-    total, n_reads = np.zeros(size + 1, dtype=np.int64), np.zeros(size + 1, dtype=np.int64)
-    edges: list[int] = []
-    changes: list[int] = []
+    return scan_bam(path, contig, start, end, min_mapq).mapq
 
-    def flush() -> None:
-        np.add.at(total, edges, changes)
-        np.add.at(n_reads, edges, np.sign(changes))
-        edges.clear()
-        changes.clear()
 
-    with _open(path) as af:
+@dataclass(frozen=True)
+class BamScan:
+    """What one pass over the reads of an interval gives: per-base MAPQ (and depth), read counts."""
+
+    mapq: BaseMapq
+    reads: ReadCounts
+
+    @property
+    def depth(self) -> np.ndarray:
+        return self.mapq.n_reads
+
+
+class _ReadCounter:
+    """Counts reads by mapping status, as ``count_reads`` does."""
+
+    def __init__(self) -> None:
+        self.unique = self.multi = self.unmapped = 0
+
+    def add(self, r: pysam.AlignedSegment) -> None:
+        flag = r.flag
+        if flag & (pysam.FSECONDARY | pysam.FSUPPLEMENTARY):
+            return
+        if flag & pysam.FUNMAP:
+            self.unmapped += 1
+        elif int(r.get_tag("NH")) > 1 if r.has_tag("NH") else r.mapping_quality == 0:
+            self.multi += 1
+        else:
+            self.unique += 1
+
+    def counts(self) -> ReadCounts:
+        return ReadCounts(self.unique, self.multi, self.unmapped)
+
+
+class _BlockSums:
+    """Adds up read blocks (with their MAPQ) into per-base sums over ``[start, end)``."""
+
+    def __init__(self, start: int, end: int) -> None:
+        self.start, self.size = start, end - start
+        self.total = np.zeros(self.size + 1, dtype=np.int64)
+        self.n_reads = np.zeros(self.size + 1, dtype=np.int64)
+        self.blocks: list[tuple[int, int]] = []
+        self.weights: list[int] = []
+
+    def add(self, blocks: list[tuple[int, int]], weight: int) -> None:
+        self.blocks += blocks
+        self.weights += [weight] * len(blocks)
+        if len(self.blocks) >= _FLUSH_BLOCKS:
+            self.flush()
+
+    def flush(self) -> None:
+        if not self.blocks:
+            return
+        b = np.clip(np.array(self.blocks, dtype=np.int64) - self.start, 0, self.size)
+        w = np.array(self.weights, dtype=np.int64)
+        keep = b[:, 0] < b[:, 1]  # blocks outside the interval are clipped to nothing
+        lo, hi, w = b[keep, 0], b[keep, 1], w[keep]
+        n = self.size + 1
+        self.total += np.bincount(lo, w, n).astype(np.int64)
+        self.total -= np.bincount(hi, w, n).astype(np.int64)
+        self.n_reads += np.bincount(lo, minlength=n) - np.bincount(hi, minlength=n)
+        self.blocks.clear()
+        self.weights.clear()
+
+    def result(self) -> BaseMapq:
+        self.flush()
+        reads = np.cumsum(self.n_reads)[:-1]
+        # weights are MAPQ + 1 (see scan_bam): remove the 1 per read
+        return BaseMapq(np.cumsum(self.total)[:-1] - reads, reads)
+
+
+def scan_bam(
+    path: Path,
+    contig: str,
+    start: int,
+    end: int,
+    min_mapq: int = 0,
+    count_from: tuple[int, int] | None = None,
+    io_threads: int = 0,
+) -> BamScan:
+    """Depth, mapping quality and read counts of ``[start, end)`` of ``contig``, in one pass.
+
+    Depth and MAPQ follow ``read_depth`` and ``read_mapq``. With ``count_from=(lo, hi)``, the
+    reads that start in ``[lo, hi)`` are also counted as ``count_reads`` does (all reads, before
+    the depth filters), so that the reads of adjacent intervals are each counted once.
+    ``io_threads`` extra threads decompress the file.
+    """
+    sums = _BlockSums(start, end)
+    counter = _ReadCounter()
+    count_lo, count_hi = count_from if count_from is not None else (0, 0)
+    with _open(path, io_threads) as af:
         _require_contig(af, contig, path)
         for r in af.fetch(contig, start, end):
+            if count_lo <= r.reference_start < count_hi:
+                counter.add(r)
             if r.flag & _EXCLUDE_FLAGS or r.mapping_quality < min_mapq:
                 continue
-            # 1 is added to the MAPQ so that the sign of a change tells a block's start from its
-            # end, also for MAPQ 0; it is removed below
-            weight = r.mapping_quality + 1
-            for block_start, block_end in r.get_blocks():
-                lo, hi = max(block_start, start) - start, min(block_end, end) - start
-                if lo < hi:
-                    edges += [lo, hi]
-                    changes += [weight, -weight]
-            if len(edges) >= _FLUSH_EDGES:
-                flush()
-    flush()
-    reads = np.cumsum(n_reads)[:-1]
-    return BaseMapq(np.cumsum(total)[:-1] - reads, reads)
+            # 1 is added to the MAPQ so that MAPQ 0 reads still count in n_reads; it is removed
+            # in _BlockSums.result
+            sums.add(r.get_blocks(), r.mapping_quality + 1)
+    return BamScan(sums.result(), counter.counts())
+
+
+def count_reads_in(
+    path: Path, contig: str | None, start: int = 0, end: int | None = None
+) -> ReadCounts:
+    """Count the reads that start in ``[start, end)`` of ``contig`` as ``count_reads`` does.
+
+    ``contig=None`` counts the unplaced unmapped reads (no reference position).
+    """
+    counter = _ReadCounter()
+    with _open(path) as af:
+        if contig is None:
+            for r in af.fetch("*"):
+                counter.add(r)
+            return counter.counts()
+        _require_contig(af, contig, path)
+        stop = af.get_reference_length(contig) if end is None else end
+        if start < stop:
+            for r in af.fetch(contig, start, stop):
+                if start <= r.reference_start < stop:
+                    counter.add(r)
+    return counter.counts()
 
 
 def count_reads(path: Path) -> ReadCounts:
@@ -176,15 +268,8 @@ def count_reads(path: Path) -> ReadCounts:
     mapping quality is 0 (aligners such as BWA and minimap2 write no ``NH``). Duplicate and
     QC-fail reads are counted, unlike in ``read_depth``.
     """
-    unique = multi = unmapped = 0
+    counter = _ReadCounter()
     with _open(path) as af:
         for r in af.fetch(until_eof=True):
-            if r.flag & (pysam.FSECONDARY | pysam.FSUPPLEMENTARY):
-                continue
-            if r.is_unmapped:
-                unmapped += 1
-            elif int(r.get_tag("NH")) > 1 if r.has_tag("NH") else r.mapping_quality == 0:
-                multi += 1
-            else:
-                unique += 1
-    return ReadCounts(unique, multi, unmapped)
+            counter.add(r)
+    return counter.counts()

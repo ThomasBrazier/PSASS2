@@ -9,6 +9,7 @@ from pathlib import Path
 
 import allel
 import numpy as np
+import pandas as pd
 import pysam
 
 from .counts import ContigCounts, InputError
@@ -114,31 +115,36 @@ def read_vcf_counts(
     ad = data["calldata/AD"]  # (variants, samples, alleles); -1 for missing
     # Keep SNPs only: REF and every ALT is a single A/C/G/T base. More than 3 ALT alleles means
     # that one is not a SNP allele, even if the truncated ones all look like it.
+    present = alt != ""
+    n_alt = present.sum(axis=1)
     snp = data["variants/numalt"] <= 3
-    snp &= np.array(
-        [
-            r in BASES and all(a in BASES for a in row if a != "")
-            for r, row in zip(ref, alt, strict=True)
-        ]
-    )
+    snp &= pd.Series(ref).isin(BASES).to_numpy()
+    snp &= (pd.DataFrame(alt).isin(BASES).to_numpy() | ~present).all(axis=1)
     if not snp.all():
         log.info("%d non-SNP record(s) dropped (indels and other variants)", (~snp).sum())
     if strict_biallelic:
-        n_alt = np.array([sum(a != "" for a in row) for row in alt])
         multi = snp & (n_alt != 1)
         if multi.any():
             log.info("%d multiallelic SNP site(s) dropped by --strict-biallelic", multi.sum())
         snp &= n_alt == 1
     if not snp.any():
         return
-    alt_str = np.array([",".join(a for a in row if a != "") or "." for row in alt[snp]])
+    alt, n_alt = alt[snp], n_alt[snp]
+    # ALT alleles are left-aligned (the empty ones come last): join the non-empty ones
+    alt_str = np.where(n_alt > 0, alt[:, 0], ".").astype(object)
+    for k in range(1, alt.shape[1]):
+        alt_str = np.where(n_alt > k, alt_str + "," + alt[:, k], alt_str)
     # int64 avoids int16 overflow in depth sums; -1 marks a missing count. Drop unused columns.
-    n_alleles = 1 + max(len([a for a in row if a != ""]) for row in alt[snp])
+    n_alleles = 1 + int(n_alt.max())
     ad = np.clip(ad[snp][:, :, :n_alleles].astype(np.int64), 0, None)
     f, m = ad[:, 0, :], ad[:, 1, :]
     chrom, pos, ref = chrom[snp], pos[snp], ref[snp]
-    for contig in dict.fromkeys(chrom.tolist()):
-        sel = chrom == contig
+    # group by contig in one pass, contigs in order of appearance, sites in file order
+    codes, contigs = pd.factorize(chrom)
+    order = np.argsort(codes, kind="stable")
+    bounds = np.cumsum(np.bincount(codes, minlength=len(contigs)))
+    for contig, stop, start in zip(contigs, bounds, np.r_[0, bounds[:-1]], strict=True):
+        sel = order[start:stop]
         yield ContigCounts(
-            contig, pos[sel].astype(np.int64), ref[sel], alt_str[sel], f[sel], m[sel]
+            str(contig), pos[sel].astype(np.int64), ref[sel], alt_str[sel], f[sel], m[sel]
         )
