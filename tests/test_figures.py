@@ -321,6 +321,17 @@ def test_dashboard_is_self_contained_and_matches_the_tables(bams, pool_vcf, tmp_
     assert data["fst_sites"]["pos"] == fst["pos"].tolist()
     assert data["fst_sites"]["values"]["fst"] == pytest.approx(fst["fst"].tolist())
     assert (data["fst_sites"]["n_total"], data["fst_sites"]["n_kept"]) == (len(fst), len(fst))
+    # the IGV panel: igv.js inlined once, and what it needs to open the files of this run
+    assert html.count("global.igv=") + html.count("self).igv=") == 1
+    assert 'id="igv-panel"' in html
+    assert data["igv"] == {
+        "contigs": ["chr1", "chr2"],
+        "lengths": [50, 30],
+        "female_bam": bams[0].name,
+        "male_bam": bams[1].name,
+        "vcf": pool_vcf.name,
+        "min_mapq": 0,
+    }
 
 
 def snp_tables(tmp_path: Path, contig: str = "c") -> tuple[Path, Path]:

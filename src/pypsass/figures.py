@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import csv
+import json
 import logging
 import shutil
 import subprocess
 import tempfile
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -64,6 +66,29 @@ def check_r() -> None:
     missing = [name for name in missing if name.strip()]
     if missing:
         raise InputError(f"missing for the figures and dashboard: {', '.join(missing)}; {_HELP}")
+
+
+@dataclass(frozen=True)
+class IgvInfo:
+    """What the dashboard's IGV panel needs to open the BAM and VCF files in the browser."""
+
+    lengths: Mapping[str, int]  # every contig of the BAM header, for IGV's genome
+    female_bam: str  # file names, to match the files opened in the browser to the pools
+    male_bam: str
+    vcf: str
+    min_mapq: int  # IGV filters reads as pypsass does for depth
+
+
+def _write_igv(path: Path, igv: IgvInfo) -> None:
+    info = {
+        "contigs": list(igv.lengths),
+        "lengths": list(igv.lengths.values()),
+        "female_bam": igv.female_bam,
+        "male_bam": igv.male_bam,
+        "vcf": igv.vcf,
+        "min_mapq": igv.min_mapq,
+    }
+    path.write_text(json.dumps(info))
 
 
 def _write_contigs(path: Path, bounds: Mapping[str, tuple[int, int]]) -> None:
@@ -149,8 +174,13 @@ def render_dashboard(
     output: Path,
     max_rows: int = DASHBOARD_MAX_ROWS,
     max_windows: int = DASHBOARD_MAX_WINDOWS,
+    igv: IgvInfo | None = None,
 ) -> None:
-    """Write the interactive dashboard, one HTML file holding its data and code."""
+    """Write the interactive dashboard, one HTML file holding its data and code.
+
+    With ``igv``, the dashboard gets an IGV panel showing the reads of BAM files opened in the
+    browser.
+    """
     log.info("building the dashboard")
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -159,6 +189,10 @@ def render_dashboard(
         windows, n_windows = _cap_table(windows_tsv, directory, max_windows)
         snps, n_snps = _cap_table(snps_tsv, directory, max_rows)
         fst, n_fst = _cap_table(fst_tsv, directory, max_rows, by="fst")
+        igv_args = []
+        if igv is not None:
+            _write_igv(directory / "igv.json", igv)
+            igv_args = [str(directory / "igv.json")]
         result = _run(
             [
                 _rscript(),
@@ -173,6 +207,7 @@ def render_dashboard(
                 str(n_snps),
                 str(n_fst),
                 str(_DASHBOARD_SCRIPT.parent),
+                *igv_args,
             ]
         )
     if result.returncode != 0:

@@ -30,6 +30,16 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .note { margin: 4px 0; color: var(--muted); font-size: 12px; }
 .note.error { color: #b00020; }
 #notices p { margin: 2px 0 6px; padding: 4px 8px; background: #fff6e0; border-radius: 4px; }
+#igv-panel { margin: 12px 0 24px; border-top: 1px solid var(--line); padding-top: 4px; }
+.igv-files { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 6px 0; }
+.file-button { display: inline-block; padding: 3px 10px; cursor: pointer; background: #f6f6f6;
+  border: 1px solid var(--line); border-radius: 4px; }
+.file-button:hover { background: #ececec; }
+.file-button:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.file-button input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+#igv-assign .row { gap: 8px; margin: 2px 0; }
+#igv-assign .row span { min-width: 0; overflow-wrap: anywhere; }
+#igv { min-height: 40px; }
 #message { margin: 40px; color: var(--muted); font-size: 15px; text-align: center; }
 @media (max-width: 720px) {
   body { flex-direction: column; height: auto; }

@@ -158,8 +158,8 @@ fig$draw(fig$tracks, "circos.jpeg", size_mm = 180, res = 300)  # needs sgtr; wri
 ## Dashboard
 
 `dashboard.html` opens with a double-click and needs no R, server or internet, so it can also be sent as a
-file. It is generated from R and holds its data and plotly.js. It is not a Shiny app, since Shiny needs a
-running R server.
+file. It is generated from R and holds its data, plotly.js and igv.js. It is not a Shiny app, since Shiny
+needs a running R server.
 
 - **Contigs:** search, tick one, several or all, or use `only` to show one. All and None apply to the
   contigs that the search shows.
@@ -169,6 +169,21 @@ running R server.
   responsive.
 - **Metrics:** tick the columns of `windows.tsv`, `pool_specific_snps.tsv` and `fst_sites.tsv` to show,
   with one panel each. Missing values are gaps.
+- **Reads (IGV):** under the plots, **Open BAM and VCF files** loads the two pools' BAM files with their
+  indexes (`.bai` or `.csi`), and optionally the bgzipped VCF with its index (`.tbi` or `.csi`), into an
+  embedded [igv.js](https://github.com/igvteam/igv.js) viewer. The files are read on your computer only:
+  nothing is uploaded and the page makes no network request, so the dashboard holds no reads and the BAMs
+  stay where they are. Files are matched to the female and male pools and the VCF by the names of this run,
+  and can be reassigned with the menus. IGV shows a coverage track and the reads of each pool, filtered as
+  for depth (no duplicate, secondary, supplementary or QC-fail reads, nor reads below
+  `--min-map-quality`), and the VCF records.
+  - **Linked to the plots:** with one contig selected, IGV shows the plots' region (the middle 50 kb of a
+    wider one), and dragging or zooming in IGV moves the plots.
+  - **Colours:** pyPSASS uses no reference FASTA, so IGV has no reference sequence. Read bases and coverage
+    bars are coloured only at the SNPs of the opened VCF, where a read carries another allele than the VCF
+    REF. Other differences, such as sequencing errors and variants outside the VCF, are not coloured. Without
+    the VCF, nothing is coloured.
+  - igv.js 3.8.10 is included under the MIT license (`src/pypsass/R/igv.LICENSE`).
 
 To keep the page loadable, it holds at most 1,000,000 windows (evenly spaced) and 200,000 rows of each SNP
 table (`fst_sites.tsv`: the highest Fst; `pool_specific_snps.tsv`: evenly spaced). The page and the run's
@@ -179,9 +194,15 @@ files for exact values.
 The tests of the page's controls need a browser, and skip without one:
 
 ```bash
-uv run --with playwright playwright install chromium-headless-shell
-uv run --with playwright pytest tests/test_dashboard_browser.py
+uv run playwright install chromium-headless-shell
+uv run pytest tests/test_dashboard_browser.py
 ```
+
+The headless browser needs system libraries such as glib, nss and libgbm. Without root access, install them
+in a separate environment and point the browser to it, e.g. `micromamba create -n browser-libs -c
+conda-forge glib atk-1.0 at-spi2-atk at-spi2-core dbus xorg-libxcomposite xorg-libxdamage xorg-libxfixes
+xorg-libxrandr libgbm libxkbcommon alsa-lib nss nspr`, then
+`LD_LIBRARY_PATH=$HOME/micromamba/envs/browser-libs/lib uv run pytest`.
 
 ## Method
 

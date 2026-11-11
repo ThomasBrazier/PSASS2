@@ -240,6 +240,7 @@
       doubleClick: false,
       modeBarButtonsToRemove: ["resetScale2d", "autoScale2d", "select2d", "lasso2d"],
     });
+    followPlot();
   }
 
   // --- region ---
@@ -291,10 +292,285 @@
     if (event["xaxis.range[0]"] !== undefined) {
       state.range = [event["xaxis.range[0]"], event["xaxis.range[1]"]];
       syncRegion(selected());
+      followPlot();
     } else if (event["xaxis.range"]) {
       state.range = event["xaxis.range"].slice();
       syncRegion(selected());
+      followPlot();
     }
+  }
+
+  // --- IGV: the reads of BAM files opened in this browser ---
+  //
+  // The files are read on this computer only. Without a reference sequence, mismatches are coloured
+  // at the SNPs of the VCF only: the sequence given to IGV is the VCF REF at each SNP and the reads'
+  // majority base elsewhere, where the reads are also set to it (in memory) and coverage is never
+  // coloured.
+
+  const IGV_MAX_SPAN = 50000; // bp; IGV shows no reads over wider ranges
+  const POOL_COLORS = { female: COLORS.female, male: COLORS.male };
+  const SNP_BASES = new Set(["A", "C", "G", "T"]);
+  const igvState = { browser: null, files: [], roles: new Map(), shown: null, timer: null };
+
+  const isIndex = (name) => /\.(bai|csi|tbi)$/i.test(name);
+  const isBam = (name) => /\.bam$/i.test(name);
+  const isVcf = (name) => /\.vcf(\.b?gz)?$/i.test(name);
+
+  function indexOf(file) {
+    const stem = file.name.replace(/\.bam$/i, "");
+    const names = [".bai", ".csi", ".tbi"].flatMap((ext) => [file.name + ext, stem + ext]);
+    return igvState.files.find((f) => names.includes(f.name)) || null;
+  }
+
+  function igvStatus(text, isError = false) {
+    const status = element("igv-status");
+    status.textContent = text;
+    status.classList.toggle("error", isError);
+  }
+
+  // The pool of each opened BAM (and the VCF): by the file names of this run, then by the name.
+  function guessRoles(files) {
+    const roles = new Map();
+    const taken = new Set();
+    const assign = (file, role) => { roles.set(file, role); if (role) taken.add(role); };
+    const exact = { [data.igv.female_bam]: "female", [data.igv.male_bam]: "male", [data.igv.vcf]: "vcf" };
+    for (const file of files) if (exact[file.name] && !taken.has(exact[file.name])) assign(file, exact[file.name]);
+    for (const file of files) {
+      if (roles.has(file)) continue;
+      const name = file.name.toLowerCase();
+      if (isVcf(name)) assign(file, taken.has("vcf") ? "" : "vcf");
+      else if (name.includes("female") && !taken.has("female")) assign(file, "female");
+      else if (name.includes("male") && !name.includes("female") && !taken.has("male")) assign(file, "male");
+      else assign(file, ["female", "male"].find((pool) => !taken.has(pool)) || "");
+    }
+    return roles;
+  }
+
+  function buildAssignments() {
+    const box = element("igv-assign");
+    box.replaceChildren();
+    for (const [file, role] of igvState.roles) {
+      const row = document.createElement("label");
+      row.className = "row";
+      const name = document.createElement("span");
+      name.textContent = file.name;
+      const select = document.createElement("select");
+      const choices = isVcf(file.name)
+        ? [["vcf", "VCF"], ["", "not used"]]
+        : [["female", "Female BAM"], ["male", "Male BAM"], ["", "not used"]];
+      for (const [value, text] of choices) select.add(new Option(text, value, false, value === role));
+      select.addEventListener("change", () => {
+        igvState.roles.set(file, select.value);
+        buildIgv();
+      });
+      row.append(name, select);
+      box.append(row);
+    }
+  }
+
+  function chosenFiles() {
+    const chosen = {};
+    const problems = [];
+    for (const [file, role] of igvState.roles) {
+      if (!role) continue;
+      if (chosen[role]) {
+        problems.push(`two files for ${role === "vcf" ? "the VCF" : "the " + role + " pool"}`);
+        continue;
+      }
+      const index = indexOf(file);
+      if (!index) problems.push(`no index for ${file.name} (open its .bai, .csi or .tbi with it)`);
+      else chosen[role] = { file, index };
+    }
+    return { chosen, problems };
+  }
+
+  async function snpSites(vcfTrack, chr, start, end) {
+    const sites = new Map(); // 0-based position -> REF
+    if (!vcfTrack) return sites;
+    for (const v of await vcfTrack.featureSource.getFeatures({ chr, start, end })) {
+      const alts = String(v.alternateBases).split(",");
+      if (SNP_BASES.has(v.referenceBases) && alts.every((a) => SNP_BASES.has(a))) {
+        sites.set(v.pos - 1, v.referenceBases);
+      }
+    }
+    return sites;
+  }
+
+  function majorityBase(item) {
+    let best = "N";
+    let most = 0;
+    for (const base of SNP_BASES) {
+      const count = item["pos" + base] + item["neg" + base];
+      if (count > most) { most = count; best = base; }
+    }
+    return best;
+  }
+
+  const readsOf = (a) => (a.paired ? [a.firstAlignment, a.secondAlignment].filter(Boolean) : [a]);
+
+  // Gives an alignment container a sequence that differs from the reads at VCF SNPs only.
+  async function colourByVcf(container, vcfTrack) {
+    const { start, end, coverageMap: coverage } = container;
+    const sites = await snpSites(vcfTrack, container.chr, start, end);
+    const reference = new Array(end - start);
+    for (let bp = start; bp < end; bp++) {
+      const item = coverage.coverage[bp - coverage.bpStart];
+      reference[bp - start] = sites.has(bp) ? sites.get(bp) : item ? majorityBase(item) : "N";
+      if (item && !sites.has(bp)) item.isMismatch = () => false;
+    }
+    for (const read of container.alignments.flatMap(readsOf)) {
+      if (!read.seq || read.seq === "*" || !read.blocks) continue;
+      const seq = read.seq.split("");
+      for (const block of read.blocks) {
+        if (block.type !== "M") continue; // soft clips and insertions keep their bases
+        for (let j = 0; j < block.len; j++) {
+          const bp = block.start + j;
+          if (bp >= start && bp < end && !sites.has(bp)) seq[block.seqOffset + j] = reference[bp - start];
+        }
+      }
+      read.seq = seq.join("");
+    }
+    coverage.refSeq = container.sequence = reference.join("");
+  }
+
+  async function buildIgv() {
+    if (igvState.browser) {
+      igv.removeBrowser(igvState.browser);
+      igvState.browser = null;
+      igvState.shown = null;
+    }
+    const { chosen, problems } = chosenFiles();
+    if (!chosen.female && !chosen.male) {
+      igvStatus(problems.concat("open the female and male BAM files and their indexes").join("; "), true);
+      return;
+    }
+    const sizes = data.igv.contigs.map((name, i) => `${name}\t${data.igv.lengths[i]}\n`).join("");
+    try {
+      const browser = await igv.createBrowser(element("igv"), {
+        reference: {
+          id: "pypsass",
+          name: "Assembly",
+          format: "chromsizes",
+          fastaURL: URL.createObjectURL(new Blob([sizes], { type: "text/plain" })),
+        },
+        loadDefaultGenomes: false,
+        search: false, // no web search service: the page makes no network request
+        tracks: [],
+      });
+      igvState.browser = browser;
+      const vcfTrack = chosen.vcf
+        ? await browser.loadTrack({ type: "variant", format: "vcf", name: "VCF",
+            url: chosen.vcf.file, indexURL: chosen.vcf.index })
+        : null;
+      for (const pool of ["female", "male"]) {
+        if (!chosen[pool]) continue;
+        const track = await browser.loadTrack({
+          type: "alignment",
+          format: "bam",
+          name: pool[0].toUpperCase() + pool.slice(1),
+          url: chosen[pool].file,
+          indexURL: chosen[pool].index,
+          // the reads that pypsass counts in depth
+          filter: { vendorFailed: true, duplicates: true, secondary: true, supplementary: true,
+                    mq: data.igv.min_mapq },
+          alleleFreqThreshold: 0.01,
+          coverageColor: POOL_COLORS[pool],
+          visibilityWindow: IGV_MAX_SPAN,
+        });
+        // the original reads the alignments, then asks the genome (no sequence here) for one
+        track.featureSource.getAlignments = async function (chr, bpStart, bpEnd) {
+          const container = await this.bamReader.readAlignments(chr, bpStart, bpEnd);
+          if (container.hasAlignments) await colourByVcf(container, vcfTrack);
+          return container;
+        };
+      }
+      browser.on("locuschange", onIgvLocus);
+      const loaded = ["female", "male", "vcf"].filter((role) => chosen[role]);
+      igvStatus(
+        problems.concat(
+          `showing ${loaded.join(", ")}` +
+            (chosen.vcf ? "; colours mark the VCF SNP alleles only" : "; open the VCF to colour its SNPs"),
+        ).join("; "),
+        problems.length > 0,
+      );
+      followPlot();
+    } catch (error) {
+      igvStatus("IGV could not open the files: " + (error.message || error), true);
+    }
+  }
+
+  // The locus of the plots, 0-based half-open, when one contig is selected.
+  function plotLocus() {
+    const contigs = selected();
+    if (contigs.length !== 1) return null;
+    const [lo, hi] = state.range || fullRange(contigs);
+    let start = Math.max(Math.ceil(lo) - 1, 0);
+    let end = Math.min(Math.floor(hi), data.contigs.end[contigs[0]]);
+    const wide = end - start > IGV_MAX_SPAN;
+    if (wide) {
+      start = Math.max(Math.round((start + end - IGV_MAX_SPAN) / 2), 0);
+      end = start + IGV_MAX_SPAN;
+    }
+    return { chr: data.contigs.name[contigs[0]], start, end, wide };
+  }
+
+  const sameLocus = (a, b) =>
+    a && b && a.chr === b.chr && Math.abs(a.start - b.start) < 1 && Math.abs(a.end - b.end) < 1;
+
+  function followPlot() {
+    const browser = igvState.browser;
+    if (!browser) return;
+    const locus = plotLocus();
+    const note = element("igv-panel").querySelector(".igv-follow") || document.createElement("p");
+    note.className = "note igv-follow";
+    element("igv-status").after(note);
+    if (!locus) {
+      note.textContent = "Select one contig to move IGV with the plots.";
+      return;
+    }
+    note.textContent = locus.wide
+      ? `IGV shows the middle ${number.format(IGV_MAX_SPAN)} bp: zoom the plots to that or less to follow them.`
+      : "";
+    if (sameLocus(locus, igvState.shown)) return;
+    igvState.shown = locus;
+    browser.updateLoci([{ chr: locus.chr, start: locus.start, end: locus.end }]);
+  }
+
+  // IGV moved (drag, zoom, locus box): the plots follow, once the move settles.
+  function onIgvLocus(frames) {
+    clearTimeout(igvState.timer);
+    igvState.timer = setTimeout(() => {
+      const frame = frames[0];
+      const locus = { chr: frame.chr, start: frame.start, end: frame.end };
+      if (sameLocus(locus, igvState.shown)) return;
+      const contig = data.contigs.name.indexOf(frame.chr);
+      if (contig < 0) return; // not an analysed contig: nothing to show in the plots
+      igvState.shown = locus;
+      if (state.contigs.size !== 1 || !state.contigs.has(contig)) {
+        state.contigs = new Set([contig]);
+        coordinateCache = new Map();
+        contigRows.forEach(({ box }, i) => { box.checked = i === contig; });
+        updateContigCount();
+      }
+      // IGV shows at least 40 bp, also beyond the end of a shorter contig
+      const start = Math.max(frame.start, data.contigs.start[contig]);
+      const end = Math.min(frame.end, data.contigs.end[contig]);
+      state.range = [start + 0.5, end + 0.5];
+      render();
+    }, 200);
+  }
+
+  function buildIgvPanel() {
+    if (!data.igv) return;
+    window.pypsassIgv = () => igvState.browser; // for the browser tests and the developer console
+    element("igv-files").addEventListener("change", (event) => {
+      igvState.files = [...event.target.files];
+      const dataFiles = igvState.files.filter((f) => !isIndex(f.name) && (isBam(f.name) || isVcf(f.name)));
+      igvState.roles = guessRoles(dataFiles);
+      buildAssignments();
+      buildIgv();
+    });
+    igvStatus("Open the female and male BAM files with their indexes, and the VCF with its index.");
   }
 
   // --- controls ---
@@ -414,6 +690,7 @@
   buildContigs();
   buildMetrics();
   buildNotices();
+  buildIgvPanel();
   element("region-apply").addEventListener("click", applyRegion);
   element("region-reset").addEventListener("click", resetRegion);
   Plotly.newPlot(plot, [], {});

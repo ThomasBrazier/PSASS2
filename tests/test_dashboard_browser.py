@@ -4,10 +4,12 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pysam
 import pytest
 
-from pypsass.figures import render_dashboard
+from pypsass.figures import IgvInfo, render_dashboard
 
+from .conftest import make_bam
 from .test_figures import needs_r, snp_tables, window_table
 
 sync_api = pytest.importorskip("playwright.sync_api")
@@ -65,7 +67,10 @@ class Page:
         self.page.on("console", lambda m: self.errors.append(m.text) if m.type == "error" else None)
         self.page.on(
             "request",
-            lambda r: self.requests.append(r.url) if not r.url.startswith("file:") else None,
+            # file:, and blob: URLs made by the page itself, are local
+            lambda r: (
+                self.requests.append(r.url) if not r.url.startswith(("file:", "blob:")) else None
+            ),
         )
         self.page.goto(f"file://{path}")
 
@@ -346,3 +351,175 @@ def test_contig_bands_are_limited(browser, tmp_path):
     assert opened.plot("g.layout.shapes.length") == 55  # shaded again with fewer contigs
     assert opened.errors == []
     opened.page.close()
+
+
+# --- IGV panel ---
+
+IGV_LENGTHS = {"chr1": 50, "chr2": 30, "big": 200_000}
+IGV_VCF = """##fileformat=VCFv4.2
+##contig=<ID=chr1,length=50>
+##contig=<ID=chr2,length=30>
+##contig=<ID=big,length=200000>
+##FORMAT=<ID=AD,Number=R,Type=Integer,Description="Allelic depths">
+#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tF\tM
+chr1\t10\t.\tA\tG\t.\t.\t.\tAD\t2,2\t4,0
+"""
+
+
+@pytest.fixture(scope="module")
+def igv_run(tmp_path_factory) -> dict[str, Path]:
+    """A dashboard with an IGV panel, and the BAM and VCF files to open in it.
+
+    Female reads carry G at chr1:10, a VCF SNP (REF A), and one read has C at chr1:20, which is
+    not in the VCF. Male reads are all A.
+    """
+    tmp = tmp_path_factory.mktemp("igv")
+    a30 = "A" * 30
+    alt = "A" * 9 + "G" + "A" * 20
+    error = "A" * 19 + "C" + "A" * 10
+    female = make_bam(
+        tmp / "female.bam",
+        [("chr1", 0, alt, 60), ("chr1", 0, alt, 60), ("chr1", 0, a30, 60), ("chr1", 0, error, 60)],
+    )
+    male = make_bam(tmp / "male.bam", [("chr1", 0, a30, 60) for _ in range(4)])
+    vcf = tmp / "pools.vcf"
+    vcf.write_text(IGV_VCF)
+    vcf_gz = Path(pysam.tabix_index(str(vcf), preset="vcf", force=True, csi=True))
+    windows = window_table(tmp / "windows.tsv", IGV_LENGTHS, step=10_000)
+    snps, fst = snp_tables(tmp, "chr1")
+    output = tmp / "dashboard.html"
+    bounds = {name: (0, length) for name, length in IGV_LENGTHS.items()}
+    igv = IgvInfo(IGV_LENGTHS, female.name, male.name, vcf_gz.name, 0)
+    render_dashboard(windows, snps, fst, bounds, output, igv=igv)
+    return {
+        "dashboard": output,
+        "female": female,
+        "female_index": Path(str(female) + ".bai"),
+        "male": male,
+        "male_index": Path(str(male) + ".bai"),
+        "vcf": vcf_gz,
+        "vcf_index": Path(str(vcf_gz) + ".csi"),
+    }
+
+
+@pytest.fixture
+def igv_page(browser, igv_run):
+    opened = Page(browser, igv_run["dashboard"]).ready()
+    yield opened
+    assert opened.errors == []
+    assert opened.requests == []  # the files are read locally: no network request
+    opened.page.close()
+
+
+def open_files(page: Page, files: list[Path], status: str) -> str:
+    page.page.set_input_files("#igv-files", [str(f) for f in files])
+    page.page.wait_for_function(
+        f"document.getElementById('igv-status').textContent.includes({status!r})"
+    )
+    page.settle()
+    return page.page.inner_text("#igv-status")
+
+
+def igv_locus(page: Page) -> list:
+    return page.page.evaluate(
+        "(() => { const f = window.pypsassIgv().referenceFrameList[0];"
+        " return [f.chr, Math.round(f.start), Math.round(f.end)]; })()"
+    )
+
+
+# Positions (0-based) where a read base differs from the sequence IGV compares it to, and where
+# the coverage is coloured, for the reads of one pool over chr1.
+MISMATCHES = """async (pool) => {
+  const browser = window.pypsassIgv();
+  const track = browser.trackViews.map((v) => v.track).find((t) => t.name === pool);
+  const c = await track.featureSource.getAlignments("chr1", 0, 50);
+  const reads = c.alignments.flatMap((a) => a.paired ? [a.firstAlignment, a.secondAlignment] : [a]);
+  const bases = new Set();
+  for (const read of reads) {
+    for (const block of read.blocks) {
+      for (let j = 0; j < block.len; j++) {
+        const bp = block.start + j;
+        if (read.seq[block.seqOffset + j] !== c.sequence[bp - c.start]) bases.add(bp);
+      }
+    }
+  }
+  const coverage = [];
+  for (let bp = c.start; bp < c.end; bp++) {
+    const item = c.coverageMap.coverage[bp - c.coverageMap.bpStart];
+    if (item && item.isMismatch(c.sequence[bp - c.start])) coverage.push(bp);
+  }
+  return {bases: [...bases].sort((a, b) => a - b), coverage};
+}"""
+
+
+def all_files(run: dict[str, Path]) -> list[Path]:
+    return [run[k] for k in ("female", "female_index", "male", "male_index", "vcf", "vcf_index")]
+
+
+def test_igv_colours_the_vcf_snps_only(igv_page, igv_run):
+    status = open_files(igv_page, all_files(igv_run), "showing")
+    assert "showing female, male, vcf" in status
+    igv_page.only("chr1")
+    female = igv_page.page.evaluate(MISMATCHES, "Female")
+    # G at chr1:10 (0-based 9) is coloured; the C at chr1:20, not in the VCF, is not
+    assert female == {"bases": [9], "coverage": [9]}
+    assert igv_page.page.evaluate(MISMATCHES, "Male") == {"bases": [], "coverage": []}
+
+
+def test_igv_without_vcf_colours_nothing(igv_page, igv_run):
+    files = [igv_run[k] for k in ("female", "female_index", "male", "male_index")]
+    status = open_files(igv_page, files, "showing")
+    assert "open the VCF to colour its SNPs" in status
+    igv_page.only("chr1")
+    assert igv_page.page.evaluate(MISMATCHES, "Female") == {"bases": [], "coverage": []}
+
+
+def test_igv_follows_the_plots_and_the_plots_follow_igv(igv_page, igv_run):
+    open_files(igv_page, all_files(igv_run), "showing")
+    assert "Select one contig" in igv_page.page.inner_text("#igv-panel")
+    igv_page.only("chr1")
+    assert igv_locus(igv_page) == ["chr1", 0, 50]
+    igv_page.only("big")
+    igv_page.page.fill("#region-start", "1001")
+    igv_page.page.fill("#region-end", "3000")
+    igv_page.page.click("#region-apply")
+    igv_page.settle()
+    assert igv_locus(igv_page) == ["big", 1000, 3000]
+    # moving IGV moves the plots, and selects the contig shown in IGV
+    igv_page.page.evaluate("window.pypsassIgv().updateLoci([{chr: 'chr2', start: 0, end: 30}])")
+    igv_page.page.wait_for_timeout(600)
+    assert igv_page.count() == 1
+    assert igv_page.x_range() == [0.5, 30.5]
+    igv_page.page.evaluate("window.pypsassIgv().updateLoci([{chr: 'big', start: 5000, end: 6000}])")
+    igv_page.page.wait_for_timeout(600)
+    assert igv_page.x_range() == [5000.5, 6000.5]
+    assert igv_page.page.input_value("#region-start") == "5001"
+    assert igv_locus(igv_page) == ["big", 5000, 6000]  # no ping-pong
+
+
+def test_igv_shows_the_middle_of_wide_ranges(igv_page, igv_run):
+    open_files(igv_page, all_files(igv_run), "showing")
+    igv_page.only("big")
+    assert igv_locus(igv_page) == ["big", 75_000, 125_000]
+    assert "IGV shows the middle 50,000 bp" in igv_page.page.inner_text("#igv-panel")
+
+
+def test_igv_needs_the_indexes(igv_page, igv_run):
+    status = open_files(igv_page, [igv_run["female"], igv_run["male"]], "no index")
+    assert "no index for female.bam" in status and "no index for male.bam" in status
+
+
+def test_igv_files_are_matched_by_name(igv_page, igv_run):
+    open_files(igv_page, all_files(igv_run), "showing")
+    selects = igv_page.page.eval_on_selector_all(
+        "#igv-assign .row",
+        "rows => rows.map(r => [r.querySelector('span').textContent,"
+        " r.querySelector('select').value])",
+    )
+    assert sorted(selects) == [
+        ["female.bam", "female"], ["male.bam", "male"], ["pools.vcf.gz", "vcf"]
+    ]  # fmt: skip
+
+
+def test_dashboard_without_igv_has_no_panel(page):
+    assert page.page.locator("#igv-panel").count() == 0

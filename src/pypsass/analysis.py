@@ -24,7 +24,7 @@ from .bam import (
     scan_bam,
 )
 from .counts import ContigCounts, InputError
-from .figures import check_r, render_dashboard, render_figures
+from .figures import IgvInfo, check_r, render_dashboard, render_figures
 from .mask import BedMask
 from .progress import Progress
 from .vcf import read_vcf_counts, vcf_contigs
@@ -778,7 +778,11 @@ def _write_tsv(table: pd.DataFrame, path: Path) -> None:
 
 
 def _render_graphics(
-    out: Outputs, bounds: dict[str, tuple[int, int]], params: Params, region: str | None
+    out: Outputs,
+    bounds: dict[str, tuple[int, int]],
+    params: Params,
+    region: str | None,
+    igv: IgvInfo | None = None,
 ) -> None:
     """Render the figures and the dashboard; one failing must not cost the other."""
     failures = []
@@ -791,7 +795,7 @@ def _render_graphics(
             failures.append(str(exc))
     if out.dashboard is not None:
         try:
-            render_dashboard(out.windows, out.snps, out.fst_sites, bounds, out.dashboard)
+            render_dashboard(out.windows, out.snps, out.fst_sites, bounds, out.dashboard, igv=igv)
         except InputError as exc:
             failures.append(str(exc))
     if failures:
@@ -863,5 +867,6 @@ def run_analysis(
     _write_tsv(snps, out.snps)
     _write_tsv(fst_sites, out.fst_sites)
     write_qc_report(out.qc, reads, depth_rows, region, mask)
-    _render_graphics(out, bounds, params, region)
+    igv = IgvInfo(lengths, female_bam.name, male_bam.name, vcf.name, params.min_map_quality)
+    _render_graphics(out, bounds, params, region, igv)
     return out

@@ -1,11 +1,12 @@
 # Interactive dashboard of a pypsass run: one HTML file with its data, needing no server or internet.
 #
 # Usage: Rscript dashboard.R windows.tsv pool_specific_snps.tsv fst_sites.tsv contigs.tsv output.html
-#        n_windows n_snps n_fst assets_dir
+#        n_windows n_snps n_fst assets_dir [igv.json]
 # The tables hold the rows to show; n_* are the rows of the full tables, which the page states.
 # contigs.tsv has the analysed contigs in display order: contig, start, end (0-based, half-open).
-# dashboard.js and dashboard.css, in assets_dir, are inlined with plotly.js. The output only appears
-# once complete.
+# dashboard.js and dashboard.css, in assets_dir, are inlined with plotly.js. With igv.json (contig
+# lengths, BAM and VCF file names, minimum MAPQ), the page gets an IGV panel and igv.min.js, also from
+# assets_dir, is inlined too. The output only appears once complete.
 
 COORDINATES = c("contig", "start", "end", "pos")
 DEFAULT_METRICS = c("fst", "shared_axis_var", "female_snps", "male_snps", "depth_ratio_log2")
@@ -45,9 +46,9 @@ encode_table = function(rows, name, contigs, metrics, total, extra = list()) {
 read_text = function(path) readChar(path, file.size(path), useBytes = TRUE)
 
 main = function(args) {
-  if (length(args) != 9) {
+  if (!length(args) %in% c(9, 10)) {
     stop("usage: dashboard.R windows.tsv snps.tsv fst.tsv contigs.tsv output.html n_windows ",
-         "n_snps n_fst assets_dir")
+         "n_snps n_fst assets_dir [igv.json]")
   }
   windows = read_table(args[1], "contig")
   snps = read_table(args[2], c("contig", "pool", "allele"))
@@ -56,6 +57,7 @@ main = function(args) {
   output = args[5]
   totals = as.integer(args[6:8]) # exact: decimal numbers are rounded in the JSON
   assets = args[9]
+  igv = if (length(args) == 10) jsonlite::read_json(args[10], simplifyVector = TRUE) else NULL
 
   window_metrics = setdiff(names(windows), COORDINATES)
   data = list(
@@ -72,6 +74,16 @@ main = function(args) {
     fst_sites = encode_table(fst, "fst_sites.tsv", contigs$contig,
                              intersect(FST_METRICS, names(fst)), totals[3])
   )
+  if (!is.null(igv)) {
+    data$igv = list(
+      contigs = as.character(igv$contigs),
+      lengths = as.integer(igv$lengths), # exact: decimal numbers are rounded in the JSON
+      female_bam = jsonlite::unbox(igv$female_bam),
+      male_bam = jsonlite::unbox(igv$male_bam),
+      vcf = jsonlite::unbox(igv$vcf),
+      min_mapq = jsonlite::unbox(as.integer(igv$min_mapq))
+    )
+  }
   json = jsonlite::toJSON(data, na = "null", digits = I(6), auto_unbox = FALSE)
   # no "<" in the JSON means that no contig name can close the script element
   json = gsub("<", "\\u003c", as.character(json), fixed = TRUE)
@@ -81,6 +93,9 @@ main = function(args) {
   plotly_js = read_text(file.path(system.file("htmlwidgets/lib/plotlyjs", package = "plotly"),
                                   "plotly-latest.min.js"))
   plotly_js = gsub("</script", "<\\/script", plotly_js, fixed = TRUE, useBytes = TRUE)
+  igv_js = if (is.null(igv)) NULL else
+    gsub("</script", "<\\/script", read_text(file.path(assets, "igv.min.js")), fixed = TRUE,
+         useBytes = TRUE)
 
   # a failure must not replace the dashboard of an earlier run by a partial page
   temporary = paste0(output, ".tmp")
@@ -107,12 +122,25 @@ main = function(args) {
              "<p id=\"region-note\" class=\"note\"></p></section>\n",
              "<section><h2>Metrics</h2><div id=\"metric-list\"></div></section>\n",
              "</aside>\n<main><div id=\"notices\"></div><p id=\"message\" hidden></p>",
-             "<div id=\"plot\"></div></main>\n",
+             "<div id=\"plot\"></div>\n",
+             if (is.null(igv)) "" else paste0(
+               "<section id=\"igv-panel\"><h2>Reads (IGV)</h2>\n",
+               "<div class=\"igv-files\"><label class=\"file-button\">Open BAM and VCF files",
+               "<input id=\"igv-files\" type=\"file\" multiple ",
+               "accept=\".bam,.bai,.csi,.vcf,.gz,.bgz,.tbi\"></label>\n",
+               "<span class=\"note\">Read on this computer only, never uploaded.</span></div>\n",
+               "<div id=\"igv-assign\"></div><p id=\"igv-status\" class=\"note\"></p>\n",
+               "<div id=\"igv\"></div></section>\n"),
+             "</main>\n",
              "<script type=\"application/json\" id=\"data\">")
   write_part(json)
   write_part("</script>\n<script>")
   write_part(plotly_js)
   write_part("</script>\n<script>")
+  if (!is.null(igv_js)) {
+    write_part(igv_js)
+    write_part("</script>\n<script>")
+  }
   write_part(script)
   write_part("</script>\n</body>\n</html>")
   close(connection)
