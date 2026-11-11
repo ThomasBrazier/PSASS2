@@ -4,7 +4,7 @@ __pycache__/
 *$py.class
 data/
 data-test/
-results/
+results*/
 .claude/
 .devcontainer/
 
