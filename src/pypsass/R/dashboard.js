@@ -10,6 +10,8 @@
     document.getElementById("plot").hidden = true;
   });
 
+  // the second tone, used for every other contig
+  const ALTERNATE = { "#D55E00": "#F2A65E", "#0072B2": "#7CC4EE", "#222222": "#9A9A9A" };
   const COLORS = { female: "#D55E00", male: "#0072B2", ink: "#222222", band: "#F3F3F3" };
   const TABLES = [
     { key: "windows", file: "windows.tsv", title: "" },
@@ -71,32 +73,37 @@
     const x = [];
     const text = [];
     const rows = [];
-    for (const contig of contigs) {
+    const odd = [];
+    for (const [rank, contig] of contigs.entries()) {
       const name = plotlyText(data.contigs.name[contig]);
       for (const row of table.rowsByContig[contig]) {
         if (pool && table.pool[row] !== pool) continue;
         rows.push(row);
+        odd.push(rank % 2 === 1);
         x.push(table.pos[row] + offsets.get(contig));
         text.push(name + ":" + number.format(table.pos[row]));
       }
       // no line between two contigs
       rows.push(-1);
+      odd.push(false);
       x.push(null);
       text.push("");
     }
-    const result = { x, text, rows };
+    const result = { x, text, rows, odd };
     coordinateCache.set(cacheKey, result);
     return result;
   }
 
   function points(key, pool, metric, contigs, offsets) {
-    const { x, text, rows } = coordinates(key, pool, contigs, offsets);
+    const { x, text, rows, odd } = coordinates(key, pool, contigs, offsets);
     const values = data[key].values[metric];
     // null stays null: a gap, never 0
-    return { x, text, y: rows.map((row) => (row < 0 ? null : values[row])) };
+    return { x, text, odd, y: rows.map((row) => (row < 0 ? null : values[row])) };
   }
 
   function trace(values, axis, color, name, mode) {
+    // consecutive contigs alternate between two tones, in the marker-only multi-contig view
+    const tones = mode === "markers" ? values.odd.map((o) => (o ? ALTERNATE[color] : color)) : color;
     return {
       type: "scattergl",
       mode,
@@ -108,7 +115,7 @@
       yaxis: axis,
       connectgaps: false,
       line: { color, width: 1 },
-      marker: { color, size: mode === "markers" ? 3 : 4 },
+      marker: { color: tones, size: mode === "markers" ? 3 : 4 },
       hovertemplate: "%{text}<br>%{y}<extra>" + (name || "") + "</extra>",
     };
   }
@@ -310,7 +317,8 @@
   const IGV_MAX_SPAN = 50000; // bp; IGV shows no reads over wider ranges
   const POOL_COLORS = { female: COLORS.female, male: COLORS.male };
   const SNP_BASES = new Set(["A", "C", "G", "T"]);
-  const igvState = { browser: null, files: [], roles: new Map(), shown: null, timer: null };
+  // run: the files of the pypsass run, served by pypsass-view (null for files opened from disk)
+  const igvState = { browser: null, files: [], roles: new Map(), run: null, shown: null, timer: null };
 
   const isIndex = (name) => /\.(bai|csi|tbi)$/i.test(name);
   const isBam = (name) => /\.bam$/i.test(name);
@@ -379,7 +387,7 @@
       }
       const index = indexOf(file);
       if (!index) problems.push(`no index for ${file.name} (open its .bai, .csi or .tbi with it)`);
-      else chosen[role] = { file, index };
+      else chosen[role] = { url: file, index };
     }
     return { chosen, problems };
   }
@@ -439,7 +447,9 @@
       igvState.browser = null;
       igvState.shown = null;
     }
-    const { chosen, problems } = chosenFiles();
+    const { chosen, problems } = igvState.run
+      ? { chosen: igvState.run.files, problems: igvState.run.problems }
+      : chosenFiles();
     if (!chosen.female && !chosen.male) {
       igvStatus(problems.concat("open the female and male BAM files and their indexes").join("; "), true);
       return;
@@ -460,7 +470,7 @@
       igvState.browser = browser;
       const vcfTrack = chosen.vcf
         ? await browser.loadTrack({ type: "variant", format: "vcf", name: "VCF",
-            url: chosen.vcf.file, indexURL: chosen.vcf.index })
+            url: chosen.vcf.url, indexURL: chosen.vcf.index })
         : null;
       for (const pool of ["female", "male"]) {
         if (!chosen[pool]) continue;
@@ -468,7 +478,7 @@
           type: "alignment",
           format: "bam",
           name: pool[0].toUpperCase() + pool.slice(1),
-          url: chosen[pool].file,
+          url: chosen[pool].url,
           indexURL: chosen[pool].index,
           // the reads that pypsass counts in depth
           filter: { vendorFailed: true, duplicates: true, secondary: true, supplementary: true,
@@ -489,6 +499,7 @@
       igvStatus(
         problems.concat(
           `showing ${loaded.join(", ")}` +
+            (igvState.run ? " (the files of the pypsass run)" : "") +
             (chosen.vcf ? "; colours mark the VCF SNP alleles only" : "; open the VCF to colour its SNPs"),
         ).join("; "),
         problems.length > 0,
@@ -564,6 +575,7 @@
     if (!data.igv) return;
     window.pypsassIgv = () => igvState.browser; // for the browser tests and the developer console
     element("igv-files").addEventListener("change", (event) => {
+      igvState.run = null;
       igvState.files = [...event.target.files];
       const dataFiles = igvState.files.filter((f) => !isIndex(f.name) && (isBam(f.name) || isVcf(f.name)));
       igvState.roles = guessRoles(dataFiles);
@@ -571,6 +583,38 @@
       buildIgv();
     });
     igvStatus("Open the female and male BAM files with their indexes, and the VCF with its index.");
+    if (location.protocol === "http:" || location.protocol === "https:") findRunFiles();
+  }
+
+  // Served by pypsass-view: the files of the run are a click away.
+  async function findRunFiles() {
+    let manifest;
+    try {
+      const response = await fetch("files.json", { cache: "no-store" });
+      if (!response.ok) return; // served by something else: the file picker remains
+      manifest = await response.json();
+    } catch {
+      return;
+    }
+    const files = {};
+    for (const role of ["female", "male", "vcf"]) {
+      if (manifest[role]) files[role] = { url: manifest[role].url, index: manifest[role].index };
+    }
+    if (!files.female && !files.male) {
+      igvStatus(["pypsass-view serves no BAM file", ...(manifest.problems || [])].join("; "), true);
+      return;
+    }
+    const button = element("igv-run-files");
+    const loadRunFiles = () => {
+      igvState.run = { files, problems: manifest.problems || [] };
+      igvState.roles = new Map();
+      element("igv-assign").replaceChildren();
+      buildIgv();
+    };
+    button.hidden = false;
+    button.textContent = "Reload the reads of this run";
+    button.addEventListener("click", loadRunFiles);
+    loadRunFiles(); // served by pypsass-view: no click needed
   }
 
   // --- controls ---
