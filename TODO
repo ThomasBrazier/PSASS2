@@ -18,7 +18,7 @@
 
 [ ] pyPSASS loses about 20% of the VCF records, though, because freebayes merges nearby
   variants into complex records that pyPSASS drops.
-[x] gVCF
+[ ] gVCF: not supported (decided to drop it); n_callable_sites comes from BAM depth
 
 [ ] PSASS --group-snps   
 [ ] PSASS makes its own pileup (psass pileup) and analyses every base of the genome. pyPSASS takes allele counts from the
@@ -30,55 +30,7 @@
 [x] Make a small dataset to experiment/test
 
 
-pca_axis1 is in windows.tsv as planned, but I don't recommend keeping it, because it doesn't detect sex linkage, and my description of it
-  when you chose it was wrong. I told you lower values mean the pools differ. In fact it only measures how close the points are to a
-  single line, in any direction, and a fully sex-linked window also forms a line.
-
-  I simulated windows of 300 SNPs at 30× depth to compare it with an alternative:
-
-  ┌───────────────────────────────────────┬─────────────────────────┬─────────────────────────────────┐
-  │            Window content             │ pca_axis1 (implemented) │ Shared-axis share (alternative) │
-  ├───────────────────────────────────────┼─────────────────────────┼─────────────────────────────────┤
-  │ Autosomal, pools share frequencies    │ 0.981                   │ 0.980                           │
-  ├───────────────────────────────────────┼─────────────────────────┼─────────────────────────────────┤
-  │ 2% XY-like sites                      │ 0.972                   │ 0.971                           │
-  ├───────────────────────────────────────┼─────────────────────────┼─────────────────────────────────┤
-  │ 10% XY-like sites                     │ 0.928                   │ 0.926                           │
-  ├───────────────────────────────────────┼─────────────────────────┼─────────────────────────────────┤
-  │ 25% XY-like sites                     │ 0.861                   │ 0.839                           │
-  ├───────────────────────────────────────┼─────────────────────────┼─────────────────────────────────┤
-  │ 50% XY-like sites                     │ 0.828                   │ 0.716                           │
-  ├───────────────────────────────────────┼─────────────────────────┼─────────────────────────────────┤
-  │ 75% XY-like sites                     │ 0.880                   │ 0.624                           │
-  ├───────────────────────────────────────┼─────────────────────────┼─────────────────────────────────┤
-  │ 100% XY-like (female fixed, male 0.5) │ 0.971                   │ 0.506                           │
-  ├───────────────────────────────────────┼─────────────────────────┼─────────────────────────────────┤
-  │ 100% ZW-like (male fixed, female 0.5) │ 0.967                   │ 0.490                           │
-  └───────────────────────────────────────┴─────────────────────────┴─────────────────────────────────┘
-
-  pca_axis1 falls and then climbs back, so the strongest sex-linked windows look nearly the same as normal autosomal ones. The window PCA
-  re-fits its axis in each window, so the axis swings round to follow the sex-linked sites.
-
-  The alternative: use the same axis in every window, the line where female and male frequencies are equal (f = m), and report the share of
-  variance along it. It falls steadily as sex linkage increases, and because the axes never change, it also meets your original request
-  that consecutive windows have the same axes. It's 0.5 + cov(f, m) / (var(f) + var(m)). Strictly it's a fixed projection rather than a
-  fitted PCA, so the column should probably be named something else, such as shared_axis_var.
-
-  Current state:
-  - Code: the column follows the approved plan and matches an independent eigendecomposition. All 99 tests pass with R, and 91 pass with 8
-    skipped without it; ruff and mypy are clean. The figures still render.
-  - Corrections I made: the README now says plainly that pca_axis1 isn't a measure of differentiation, and I replaced the test that only
-    passed through rounding.
-  - Evidence: the table is from simulated frequencies only, and nothing has been run on real data.
-  - Git: nothing is committed.
-
-  How do you want to proceed?
-  1. Replace it with the shared-axis share (my recommendation): this gives you one column that tracks sex linkage.
-  2. Keep both: useful if you also want to see how close each window is to a single line.
-  3. Keep pca_axis1 as it is: the README already carries the warning.
-
-
-
+[x] Window PCA reworked: pc1_female, pc1_male (PC1 loadings per pool) and pc1_var replace pca_axis1 and shared_axis_var.
 
 
 Compare with https://github.com/SexGenomicsToolkit/PSASS

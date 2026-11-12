@@ -252,12 +252,14 @@ def _pool_axes(
     ff: np.ndarray,
     mm: np.ndarray,
     fm: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Shares of the variance of (female, male) frequency points on two axes, from sums over them.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """First PCA axis of the (female, male) frequency points of a window, from sums over them.
 
-    The first share is on the first axis of a PCA, which follows the points in each window (closed
-    form for a 2x2 covariance matrix). The second is on the fixed axis of equal frequencies in both
-    pools, the same in all windows. Both are NaN below 2 sites and without variance.
+    Returns the loadings of the female and of the male pool on the first axis (a unit vector,
+    closed form for a 2x2 covariance matrix) and the share of the variance it carries. The sign is
+    set so that the female loading is >= 0: a male loading of the same sign means the pools vary
+    together, the opposite sign that they vary in opposite directions. All are NaN below 2 sites
+    and without variance.
     """
     with np.errstate(divide="ignore", invalid="ignore"):
         var_f = ff / points - (f / points) ** 2
@@ -266,10 +268,12 @@ def _pool_axes(
         total = var_f + var_m
         largest = total / 2 + np.sqrt(((var_f - var_m) / 2) ** 2 + cov**2)
         defined = (n_sites >= 2) & (total > 1e-12)
-        pca_share = np.where(defined, largest / total, np.nan)
-        shared_share = np.where(defined, 0.5 + cov / total, np.nan)
+        theta = 0.5 * np.arctan2(2 * cov, var_f - var_m)  # in (-pi/2, pi/2]
+        load_f = np.where(defined, np.cos(theta), np.nan)
+        load_m = np.where(defined, np.sin(theta), np.nan)
+        share = np.where(defined, largest / total, np.nan)
     # rounding errors of the sliding sums
-    return np.clip(pca_share, 0.5, 1.0), np.clip(shared_share, 0.0, 1.0)
+    return np.clip(load_f, 0.0, 1.0), np.clip(load_m, -1.0, 1.0), np.clip(share, 0.5, 1.0)
 
 
 def window_frame(
@@ -296,7 +300,9 @@ def window_frame(
     the mean mapping quality over all read bases of the window's unmasked bases.
 
     A pool's nucleotide diversity is its summed site heterozygosity divided by its callable
-    bases (read depth >= ``min_depth``), so bases without a VCF site count as invariant.
+    bases (read depth >= ``min_depth``), so bases without a VCF site count as invariant. The
+    window's ``n_callable_sites`` are the unmasked bases with that depth in at least one pool; it
+    is the denominator of the average heterozygosities and of the multiallelic proportion.
     """
     starts = np.arange(lo, hi if starts_end is None else min(starts_end, hi), p.output_resolution)
     ends = np.minimum(starts + p.window_size, hi)
@@ -322,18 +328,32 @@ def window_frame(
         c = _cumsum0(x)
         return c[j] - c[i]
 
-    sum_hw, sum_hb, n_usable_sites = wsum(hw), wsum(hb), wsum(nsite)
-    pca_axis1, shared_axis_var = _pool_axes(n_usable_sites, *(wsum(x) for x in pca_sums))
+    sum_hw, sum_hb, n_sites_used = wsum(hw), wsum(hb), wsum(nsite)
+    # SNP sites of the window left out of the statistics: below min depth, or no difference
+    n_sites_dropped = (j - i) - n_sites_used
+    pc1_female, pc1_male, pc1_var = _pool_axes(n_sites_used, *(wsum(x) for x in pca_sums))
     fst = 1 - _ratio_or_nan(sum_hw, sum_hb)
-
-    def avg_het(het: np.ndarray) -> np.ndarray:
-        # over the usable sites only, so that both pools average over the same n_usable_sites
-        total = wsum(np.where(hb > 0, np.nan_to_num(het), 0.0))
-        return _ratio_or_nan(total, n_usable_sites)
 
     def base_sum(x: np.ndarray) -> np.ndarray:
         c = _cumsum0(x)
         return c[ends - lo] - c[starts - lo]
+
+    def on_bases(bases: np.ndarray) -> np.ndarray:
+        """Which sites lie on the flagged bases of ``[lo, hi)``."""
+        idx = pos0 - lo
+        inside = (idx >= 0) & (idx < len(bases))
+        flagged = np.zeros(len(pos0), dtype=bool)
+        flagged[inside] = bases[idx[inside]]
+        return flagged
+
+    callable_any = ((depth_f >= p.min_depth) | (depth_m >= p.min_depth)) & ~masked
+    n_callable_sites = base_sum(callable_any)
+    on_callable = on_bases(callable_any)
+
+    def avg_het(het: np.ndarray) -> np.ndarray:
+        # used sites only, so that both pools sum over the same sites
+        total = wsum(np.where((hb > 0) & on_callable, np.nan_to_num(het), 0.0))
+        return _ratio_or_nan(total, n_callable_sites)
 
     n_unmasked = base_sum(~masked)
 
@@ -356,11 +376,7 @@ def window_frame(
         callable_bases = (depth >= p.min_depth) & ~masked
         n_callable = base_sum(callable_bases)
         # numerator and denominator must cover the same bases: skip sites on uncallable ones
-        idx = pos0 - lo
-        inside = (idx >= 0) & (idx < len(depth))
-        counted = np.zeros(len(pos0), dtype=bool)
-        counted[inside] = callable_bases[idx[inside]]
-        total = wsum(np.where(counted, np.nan_to_num(het), 0.0))
+        total = wsum(np.where(on_bases(callable_bases), np.nan_to_num(het), 0.0))
         return _ratio_or_nan(total, n_callable)
 
     return pd.DataFrame(
@@ -369,10 +385,13 @@ def window_frame(
             "start": starts + 1,
             "end": ends,
             "pos": (starts + ends + 1) // 2,
-            "n_usable_sites": n_usable_sites.astype(int),
+            "n_sites_used": n_sites_used.astype(int),
+            "n_sites_dropped": n_sites_dropped.astype(int),
+            "n_callable_sites": n_callable_sites.astype(int),
             "fst": fst,
-            "pca_axis1": pca_axis1,
-            "shared_axis_var": shared_axis_var,
+            "pc1_female": pc1_female,
+            "pc1_male": pc1_male,
+            "pc1_var": pc1_var,
             "avg_het_female": avg_het(het_f),
             "avg_het_male": avg_het(het_m),
             "pi_female": diversity(depth_f, het_f),
@@ -383,7 +402,9 @@ def window_frame(
             "depth_male": mean_depth(depth_m),
             "avg_mapq_female": mean_mapq(mapq_f),
             "avg_mapq_male": mean_mapq(mapq_m),
-            "prop_multiallelic_sites": _ratio_or_nan(wsum(multiallelic), n_usable_sites),
+            "prop_multiallelic_sites": _ratio_or_nan(
+                wsum(np.where(on_callable, multiallelic, 0.0)), n_callable_sites
+            ),
             "prop_multimap_female": prop_multimap(mapq_f),
             "prop_multimap_male": prop_multimap(mapq_m),
         }

@@ -85,16 +85,15 @@ log), a line is logged every 5% instead.
 
 ## Outputs (in the output directory)
 
-- `windows.tsv`: one row per sliding window: `contig start end pos n_usable_sites fst pca_axis1 shared_axis_var avg_het_female
+- `windows.tsv`: one row per sliding window: `contig start end pos n_sites_used n_sites_dropped n_callable_sites fst pc1_female pc1_male pc1_var avg_het_female
   avg_het_male pi_female pi_male female_snps male_snps depth_female depth_male avg_mapq_female avg_mapq_male prop_multiallelic_sites prop_multimap_female prop_multimap_male rel_depth_female rel_depth_male depth_ratio_log2`. `pos` is the window
-  centre. `n_usable_sites` counts the VCF SNP sites outside the `--mask` regions with depth ≥
-  `--min-depth` in both pools, excluding sites where both pools are fixed for the same allele.
-  `pca_axis1` is the share of the window's variance on the first axis of a PCA of the two pools, and
-  `shared_axis_var` the share on the fixed axis of equal frequencies in both pools (see
-  [Window PCA](#window-pca-pca_axis1-and-shared_axis_var); both
-  `NA` below 2 usable sites or without variance). `avg_het_female` / `avg_het_male` are each pool's mean unbiased heterozygosity
-  `(1 - Σp²)·n/(n-1)` over the window's `n_usable_sites` usable sites, the same sites for both pools, not
-  per base pair (`NA` without usable sites). `pi_female` / `pi_male`
+  centre. `n_sites_used`, `n_sites_dropped` and `n_callable_sites` count the window's sites (see
+  [Site counts](#site-counts)).
+  `pc1_female`, `pc1_male` and `pc1_var` are the loadings of each pool on the first axis of a PCA of the
+  window's SNPs, and the share of variance on that axis (see [Window PCA](#window-pca-pc1_female-pc1_male-and-pc1_var);
+  `NA` below 2 used sites or without variance). `avg_het_female` / `avg_het_male` are each pool's summed unbiased heterozygosity
+  `(1 - Σp²)·n/(n-1)` over the window's used sites (the same sites for both pools), per
+  callable base (`NA` without callable bases). `pi_female` / `pi_male`
   are each pool's nucleotide diversity per callable base (see Method; `NA` without callable
   bases). Relative depth is the window depth divided by the pool's median window depth;
   `depth_ratio_log2` is `log2(rel_depth_female / rel_depth_male)` (`NA` when undefined).
@@ -226,6 +225,28 @@ xorg-libxrandr libgbm libxkbcommon alsa-lib nss nspr`, then
 
 ## Method
 
+### Site counts
+
+The VCF only holds variant sites, so each window gets three counts. gVCF input is not supported:
+only SNP records are read, and invariant bases come from the BAM depth.
+
+- **`n_sites_used`**: the window's VCF SNP sites that enter the statistics. A site is used when it
+  lies outside the `--mask` regions, has `AD` depth ≥ `--min-depth` in **both** pools, and the pools
+  are not fixed for the same allele.
+- **`n_sites_dropped`**: the window's VCF SNP sites (after `--mask` and `--strict-biallelic`, which
+  remove sites earlier) that are not used: below `--min-depth` in at least one pool, or fixed for the
+  same allele in both. So `n_sites_used + n_sites_dropped` is the number of SNP sites read in the
+  window. Records dropped as non-SNPs are not counted (they are logged at the start).
+- **`n_callable_sites`**: the window's unmasked bases with BAM read depth ≥ `--min-depth` in at least
+  one pool. Bases without a VCF site count as invariant.
+
+`n_callable_sites` is the denominator of per-site averages: `avg_het_*` and `prop_multiallelic_sites`
+divide by it, with a numerator summed over the used sites on callable bases. A count of used sites would
+be a wrong denominator, as it ignores the invariant bases: two windows with the same heterozygous
+sites would look the same whatever their coverage. `n_sites_dropped` flags windows where many sites
+were lost, whose statistics rest on fewer sites. `pi_*` also divides by callable bases, but by
+those of its own pool only.
+
 - Per-site statistics only use sites with depth ≥ `--min-depth` in both pools.
 - Allele frequencies are `AD` count / total depth of the pool, for every allele of the site.
 - Per-site Fst is `1 - Hw/Hb`, with `Hw` the mean of the pools' unbiased heterozygosities
@@ -243,7 +264,7 @@ xorg-libxrandr libgbm libxkbcommon alsa-lib nss nspr`, then
 - `--mask` removes masked bases from all statistics. Masked VCF sites are dropped from every output
   table and window statistic. Masked bases are left out of window and contig mean depth and of the π
   denominator `L`. Windows keep their genomic coordinates, so a partly masked window summarises fewer
-  bases; a fully masked one has `n_usable_sites` 0 and `NA` statistics. Masking is per base: a read
+  bases; a fully masked one has `n_sites_used` and `n_callable_sites` 0 and `NA` statistics. Masking is per base: a read
   crossing a mask boundary still counts on its unmasked bases. A site's depth and frequencies come from its
   `AD` counts, whichever reads gave them. QC read counts are not masked.
 - MAPQ comes from the BAM files, since a VCF has no MAPQ per pool. It uses the reads counted for depth,
@@ -251,8 +272,8 @@ xorg-libxrandr libgbm libxkbcommon alsa-lib nss nspr`, then
   were removed. A SNP's `mapq_*` is the mean over the pool's reads aligned to that base, whichever
   allele they carry. A window's `avg_mapq_*` is the mean over all read bases on its unmasked bases, so
   it is weighted by coverage. Both are `NA` without reads.
-- `prop_multiallelic_sites` is the share of a window's usable sites (those counted by `n_usable_sites`)
-  with more than 2 alleles (REF + ALT in the VCF record); `NA` without usable site.
+- `prop_multiallelic_sites` is the number of used sites with more than 2 alleles (REF + ALT in the VCF
+  record), on callable bases, divided by `n_callable_sites`; `NA` without callable bases.
   `prop_multimap_female` / `prop_multimap_male` are the share of the pool's read bases, on the window's
   unmasked bases, from multimapping reads (`NH` above 1, or MAPQ 0 when there is no `NH` tag). They use the
   reads counted for depth, so with `--min-map-quality` above 0 the MAPQ 0 reads are gone; `NA` without reads.
@@ -261,46 +282,30 @@ xorg-libxrandr libgbm libxkbcommon alsa-lib nss nspr`, then
   so a multiallelic site can give a row per allele). Window columns
   `female_snps` / `male_snps` count such sites.
 
-### Window PCA: `pca_axis1` and `shared_axis_var`
+### Window PCA: `pc1_female`, `pc1_male` and `pc1_var`
 
-Both columns describe how the two pools' allele frequencies relate within a window. They use the
-window's `n_usable_sites` sites, and each allele of a site is one point `(f, m)`: its frequency in the
-female and in the male pool. Using every allele makes the results independent of which allele the VCF
-calls REF.
+In each window, a PCA is run on the allele frequencies of the window's used sites (`n_sites_used`), in the
+spirit of lostruct and winpca. Each allele of a site is one point `(f, m)`: its frequency in the female
+and in the male pool (read counts only decide which sites are used, via `--min-depth`). Using every
+allele makes the results independent of which allele the VCF calls REF. The PCA is centred on the
+window mean and uses the covariance matrix.
 
-- **`pca_axis1`** is the share of the variance on the first axis of a PCA of these points, on their
-  covariance and centred on the window mean. The axis is fitted in each window. The value runs from 0.5
-  to 1. With two pools there are only two axes, so the second axis's share is `1 - pca_axis1`. A share
-  has no sign, so windows need no polarization.
-- **`shared_axis_var`** is the share of the variance on a fixed axis, the line of equal frequencies in
-  both pools: `0.5 + cov(f, m) / (var(f) + var(m))`. The value runs from 0 to 1. Strictly, this is a
-  projection and not a PCA. The axis is the same in every window, so values compare directly along the
-  genome.
+- **`pc1_female`, `pc1_male`** are the loadings of each pool on the first axis: the coordinates of a
+  unit vector, so `pc1_female² + pc1_male² = 1`. The sign of an axis is arbitrary, so it is set so that
+  `pc1_female ≥ 0`; the sign of `pc1_male` then tells whether the pools vary together or in opposite
+  directions.
+- **`pc1_var`** is the share of the variance on that axis (0.5 to 1; the second axis has `1 - pc1_var`).
+  Loadings of a window with a low share are less meaningful.
 
-Both are `NA` with fewer than 2 usable sites or without variance.
+Compare the two loadings along the genome:
 
-**What to expect.** `pca_axis1` measures how close the points are to a single line, in any direction, so
-**it is not a measure of differentiation**: because its axis follows the points, it falls and then
-rises again as sex-linked sites take over a window. `shared_axis_var` falls steadily as the pools differ:
-
-| `shared_axis_var` | Meaning |
+| `pc1_female`, `pc1_male` | Meaning |
 |---|---|
-| about 1 | the pools have equal frequencies |
-| about 0.5 | only XY-like or ZW-like sites (one pool fixed, the other at 0.5) |
-| 0 | the pools are exact opposites (`m = 1 - f`) |
+| about 0.71, 0.71 | the pools vary together: similar coordinates |
+| about 0.71, -0.71 | the pools vary in opposite directions |
+| about 1, 0 | only the female pool varies (male nearly fixed or constant) |
+| about 0, 1 | only the male pool varies |
 
-Values in simulated windows of 300 SNPs at 30× depth, as a guide to the trend and not as thresholds:
-
-| Window content | `pca_axis1` | `shared_axis_var` |
-|---|---|---|
-| Autosomal, pools share frequencies | 0.981 | 0.980 |
-| 2% XY-like sites | 0.972 | 0.971 |
-| 10% XY-like sites | 0.928 | 0.926 |
-| 25% XY-like sites | 0.861 | 0.839 |
-| 50% XY-like sites | 0.828 | 0.716 |
-| 75% XY-like sites | 0.880 | 0.624 |
-| 100% XY-like (female fixed, male 0.5) | 0.971 | 0.506 |
-| 100% ZW-like (male fixed, female 0.5) | 0.967 | 0.490 |
-
-These values have not been checked on real data. Neither column tells XY from ZW, as both score about
-0.5 on `shared_axis_var`; `female_snps` and `male_snps` do.
+Both are `NA` with fewer than 2 used sites or without variance. Windows in which the loadings leave
+the genome-wide pattern are candidates for sex-linked regions; `female_snps` and `male_snps` tell XY
+from ZW.

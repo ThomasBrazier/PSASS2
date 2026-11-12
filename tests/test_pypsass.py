@@ -148,16 +148,23 @@ def test_min_depth_validation():
 def test_window_frame(pool_vcf):
     t = next(t for t in read_vcf_counts(pool_vcf, "F", "M") if t.contig == "chr1")
     s = site_stats(t, Params())
-    w = window_frame("chr1", 0, 50, s, np.full(50, 2), np.ones(50), SMALL)
+    depth_f, depth_m = np.full(50, 20), np.full(50, 12)
+    depth_f[40:] = 0
+    depth_m[:] = 0
+    depth_m[:30] = 12  # callable in at least one pool: bases 0-39
+    w = window_frame("chr1", 0, 50, s, depth_f, depth_m, SMALL)
     assert len(w) == 1
     row = w.iloc[0]
-    assert (row.n_usable_sites, row.female_snps, row.male_snps) == (4, 2, 1)
+    assert (row.n_sites_used, row.female_snps, row.male_snps) == (4, 2, 1)
+    # the 5th site (pos 20) is below min depth in the female pool
+    assert row.n_sites_dropped == 1
+    assert row.n_callable_sites == 40
     # Hw: 5/19 (pos 5, 8, 30) and 10/19 (pos 12); Hb: 0.5 at each of the 4 sites
     assert row.fst == pytest.approx(1 - (25 / 19) / 2)
     # same 4 sites for both pools: pos 20 is below min depth in the female pool
-    assert row.avg_het_female == pytest.approx((30 / 19) / 4)  # 10/19 at pos 5, 12, 30
-    assert row.avg_het_male == pytest.approx((20 / 19) / 4)  # 10/19 at pos 8, 12
-    assert (row.depth_female, row.depth_male) == (2, 1)
+    # per callable base: 10/19 at pos 5, 12, 30 in the female pool, pos 8, 12 in the male pool
+    assert row.avg_het_female == pytest.approx((30 / 19) / 40)
+    assert row.avg_het_male == pytest.approx((20 / 19) / 40)
 
 
 def test_window_nucleotide_diversity(pool_vcf):
@@ -179,7 +186,7 @@ def test_sliding_windows():
     w = window_frame("c", 0, 100, None, d, d, Params(window_size=40, output_resolution=30))
     assert w["start"].tolist() == [1, 31, 61, 91]
     assert w["end"].tolist() == [40, 70, 100, 100]
-    assert w["n_usable_sites"].tolist() == [0, 0, 0, 0]
+    assert w["n_sites_used"].tolist() == [0, 0, 0, 0]
     assert w["avg_het_female"].isna().all() and w["avg_het_male"].isna().all()
     assert w["pi_female"].isna().all() and w["pi_male"].isna().all()  # depth below min_depth
 
@@ -285,7 +292,7 @@ def test_no_snps_still_gives_windows(bams, pool_vcf, tmp_path, caplog):
         pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, region="chr1:13-19", plot=False
     )
     win = pd.read_csv(out.windows, sep="\t")
-    assert win["n_usable_sites"].tolist() == [0]
+    assert win["n_sites_used"].tolist() == [0]
     assert win["fst"].isna().all()
     assert len(pd.read_csv(out.snps, sep="\t")) == 0
     assert "no SNP site" in caplog.text
@@ -517,13 +524,15 @@ def test_window_frame_partial_mask(pool_vcf, tmp_path):
     row = window_frame(
         "chr1", 0, 50, s, depth_f, np.full(50, 30), SMALL, bed.bases("chr1", 0, 50)
     ).iloc[0]
-    assert row.n_usable_sites == 2  # pos 12 and 30; pos 20 is below min depth in the female pool
+    assert row.n_sites_used == 2  # pos 12 and 30; pos 20 is below min depth in the female pool
     assert (row.depth_female, row.depth_male) == (20, 30)
     # 40 unmasked callable bases: female 10/19 at pos 12, 30; male 10/19 at pos 12, 20
     assert row.pi_female == pytest.approx((20 / 19) / 40)
     assert row.pi_male == pytest.approx((20 / 19) / 40)
-    assert row.avg_het_female == pytest.approx((20 / 19) / 2)
-    assert row.avg_het_male == pytest.approx((10 / 19) / 2)
+    assert row.n_callable_sites == 40  # masked bases are not callable
+    assert row.n_sites_dropped == 1
+    assert row.avg_het_female == pytest.approx((20 / 19) / 40)
+    assert row.avg_het_male == pytest.approx((10 / 19) / 40)
 
 
 def test_window_frame_fully_masked_window():
@@ -532,7 +541,8 @@ def test_window_frame_fully_masked_window():
     d = np.full(50, 20)
     w = window_frame("c", 0, 50, None, d, d, Params(window_size=25, output_resolution=25), masked)
     assert w["start"].tolist() == [1, 26]  # the window grid is unchanged
-    assert w.loc[0, "n_usable_sites"] == 0
+    assert w.loc[0, ["n_sites_used", "n_sites_dropped", "n_callable_sites"]].tolist() == [0, 0, 0]
+    assert w.loc[1, "n_callable_sites"] == 25
     for col in ("fst", "pi_female", "pi_male", "depth_female", "depth_male"):
         assert np.isnan(w.loc[0, col])
     assert (w.loc[1, "depth_female"], w.loc[1, "pi_female"]) == (20, 0)
@@ -546,11 +556,11 @@ def test_run_analysis_mask(bams, pool_vcf, tmp_path):
     fst = pd.read_csv(out.fst_sites, sep="\t")
     assert fst[["contig", "pos"]].values.tolist() == [["chr1", 30]]
     win = pd.read_csv(out.windows, sep="\t").set_index("contig")
-    assert win.loc["chr1", "n_usable_sites"] == 2  # pos 12 and 30
+    assert win.loc["chr1", "n_sites_used"] == 2  # pos 12 and 30
     assert win.loc["chr1", "female_snps"] == 1
     assert win.loc["chr1", "depth_female"] == 0  # the female reads are all in the mask
     assert win.loc["chr1", "depth_male"] == 1
-    assert win.loc["chr2", "n_usable_sites"] == 0
+    assert win.loc["chr2", "n_sites_used"] == 0
     assert np.isnan(win.loc["chr2", "depth_male"])
     lines = out.qc.read_text().splitlines()
     assert f"Mask: {bed}" in lines
@@ -568,7 +578,7 @@ def test_run_analysis_mask_with_region(bams, pool_vcf, tmp_path):
     )
     assert pd.read_csv(out.snps, sep="\t")["pos"].tolist() == [8]
     win = pd.read_csv(out.windows, sep="\t")
-    assert win["n_usable_sites"].tolist() == [1]
+    assert win["n_sites_used"].tolist() == [1]
     lines = out.qc.read_text().splitlines()
     assert "chr1\t10\t1\t2\t1" in lines  # only the masked bases of the region are reported
     assert not any(line.startswith("chr2") for line in lines)
@@ -772,15 +782,14 @@ def pca_vcf(path, sites):
 
 
 def pca_of_points(points):
-    """Share of the variance on the first axis, from an eigendecomposition."""
-    values = np.linalg.eigvalsh(np.cov(np.array(points, dtype=float).T, ddof=0))
-    return values[-1] / values.sum()
+    """PC1 loadings (female >= 0) and variance share, from an eigendecomposition."""
+    values, vectors = np.linalg.eigh(np.cov(np.array(points, dtype=float).T, ddof=0))
+    vec = vectors[:, -1] * (1 if vectors[0, -1] >= 0 else -1)
+    return np.array([vec[0], vec[1], values[-1] / values.sum()])
 
 
-def shared_axis_of_points(points):
-    """Share of the variance on the axis of equal frequencies, by projecting on that axis."""
-    xy = np.array(points, dtype=float)
-    return np.var(xy.sum(axis=1) / np.sqrt(2)) / np.var(xy, axis=0).sum()
+def pc1_of(row):
+    return np.array([row.pc1_female, row.pc1_male, row.pc1_var])
 
 
 def windows_of(vcf, params, depth=20):
@@ -798,8 +807,7 @@ def test_pca_matches_an_eigendecomposition(pool_vcf):
         (0.5, 0.5), (0.5, 0.5),  # pos 12
         (0.5, 0), (0, 0), (0.5, 1),  # pos 30, three alleles
     ]  # fmt: skip
-    assert row.pca_axis1 == pytest.approx(pca_of_points(points))
-    assert row.shared_axis_var == pytest.approx(shared_axis_of_points(points))
+    assert pc1_of(row) == pytest.approx(pca_of_points(points))
 
 
 def test_pca_in_sliding_windows(tmp_path):
@@ -819,10 +827,9 @@ def test_pca_in_sliding_windows(tmp_path):
             nf, nm = [int(x) for x in f.split(",")], [int(x) for x in m.split(",")]
             points += [(a / sum(nf), b / sum(nm)) for a, b in zip(nf, nm, strict=True)]
         if len(inside) < 2:
-            assert np.isnan(row.pca_axis1) and np.isnan(row.shared_axis_var)
+            assert np.isnan(pc1_of(row)).all()
         else:
-            assert row.pca_axis1 == pytest.approx(pca_of_points(points)), row.start
-            assert row.shared_axis_var == pytest.approx(shared_axis_of_points(points)), row.start
+            assert pc1_of(row) == pytest.approx(pca_of_points(points)), row.start
 
 
 def test_pca_does_not_depend_on_the_ref_allele(tmp_path):
@@ -835,45 +842,24 @@ def test_pca_does_not_depend_on_the_ref_allele(tmp_path):
         )
     a = windows_of(pca_vcf(tmp_path / "a.vcf", plain), SMALL).iloc[0]
     b = windows_of(pca_vcf(tmp_path / "b.vcf", swapped), SMALL).iloc[0]
-    assert 0.5 <= a.pca_axis1 <= 1
-    assert 0 <= a.shared_axis_var <= 1
-    assert a.pca_axis1 == pytest.approx(b.pca_axis1)
-    assert a.shared_axis_var == pytest.approx(b.shared_axis_var)
+    assert 0.5 <= a.pc1_var <= 1
+    assert pc1_of(a) == pytest.approx(pc1_of(b))
 
 
-def test_shared_axis_falls_as_the_pools_differ(tmp_path):
-    def value(name, sites):
-        return windows_of(pca_vcf(tmp_path / name, sites), SMALL).iloc[0].shared_axis_var
+def test_pc1_loadings_show_how_the_pools_relate(tmp_path):
+    def loadings(name, sites):
+        row = windows_of(pca_vcf(tmp_path / name, sites), SMALL).iloc[0]
+        return [row.pc1_female, row.pc1_male]
 
-    shared = [(5 + 10 * i, "A", "G", "16,4", "16,4") for i in range(4)]
-    xy_like = [(5 + 10 * i, "A", "G", "20,0", "10,10") for i in range(4)]
-    assert value("same.vcf", shared) == pytest.approx(1)
-    assert value("xy.vcf", xy_like) == pytest.approx(0.5)
-    assert value("zw.vcf", [(p, r, a, m, f) for p, r, a, f, m in xy_like]) == pytest.approx(0.5)
+    r = 2**-0.5
+    same = [(5, "A", "G", "16,4", "16,4"), (15, "C", "T", "6,14", "6,14")]
     anti = [(5, "A", "G", "16,4", "4,16"), (15, "C", "T", "6,14", "14,6")]
-    assert value("anti.vcf", anti) == pytest.approx(0)
-    mixed = [value(f"mix{k}.vcf", xy_like[:k] + shared[k:]) for k in range(5)]
-    assert all(a > b for a, b in zip(mixed, mixed[1:], strict=False)), mixed
-
-
-def test_pca_measures_how_close_points_are_to_a_line(tmp_path):
-    def value(name, sites):
-        return windows_of(pca_vcf(tmp_path / name, sites), SMALL).iloc[0].pca_axis1
-
-    # 1 on any single line, so also where the pools differ completely
-    assert value("same.vcf", [(5, "A", "G", "16,4", "16,4"), (15, "C", "T", "6,14", "6,14")]) == (
-        pytest.approx(1)
-    )
-    assert value("anti.vcf", [(5, "A", "G", "16,4", "4,16"), (15, "C", "T", "6,14", "14,6")]) == (
-        pytest.approx(1)
-    )
-    assert value("xy.vcf", [(5, "A", "G", "20,0", "10,10"), (15, "C", "T", "0,20", "10,10")]) == (
-        pytest.approx(1)
-    )
-    # below 1 for a mixture of the shared and the XY-like line
-    mixture = value("mix.vcf", [(5, "A", "G", "16,4", "16,4"), (15, "C", "T", "20,0", "10,10")])
-    assert mixture < 0.99
-    assert mixture == pytest.approx(pca_of_points([(0.8, 0.8), (0.2, 0.2), (1, 0.5), (0, 0.5)]))
+    only_female = [(5, "A", "G", "16,4", "10,10"), (15, "C", "T", "6,14", "10,10")]
+    only_male = [(p, r_, a, m, f) for p, r_, a, f, m in only_female]
+    assert loadings("same.vcf", same) == pytest.approx([r, r])
+    assert loadings("anti.vcf", anti) == pytest.approx([r, -r])
+    assert loadings("female.vcf", only_female) == pytest.approx([1, 0], abs=1e-6)
+    assert loadings("male.vcf", only_male) == pytest.approx([0, 1], abs=1e-6)
 
 
 @pytest.mark.parametrize(
@@ -888,13 +874,13 @@ def test_pca_measures_how_close_points_are_to_a_line(tmp_path):
 )
 def test_pca_undefined(tmp_path, sites):
     w = windows_of(pca_vcf(tmp_path / "v.vcf", [(1, "A", "T", "20,0", "20,0"), *sites]), SMALL)
-    assert np.isnan(w.iloc[0].pca_axis1) and np.isnan(w.iloc[0].shared_axis_var)
+    assert np.isnan(pc1_of(w.iloc[0])).all()
 
 
 def test_pca_without_sites():
     d = np.full(50, 20)
     row = window_frame("c", 0, 50, None, d, d, SMALL).iloc[0]
-    assert np.isnan(row.pca_axis1) and np.isnan(row.shared_axis_var)
+    assert np.isnan(pc1_of(row)).all()
 
 
 def test_pca_ignores_masked_and_dropped_sites(bams, tmp_path):
@@ -905,12 +891,11 @@ def test_pca_ignores_masked_and_dropped_sites(bams, tmp_path):
     def pca(vcf, **options):
         out = run_analysis(vcf, "F", "M", *bams, tmp_path / "o", params, plot=False, **options)
         row = pd.read_csv(out.windows, sep="\t").set_index("contig").loc["chr1"]
-        return [row["pca_axis1"], row["shared_axis_var"]]
+        return row[["pc1_female", "pc1_male", "pc1_var"]].tolist()
 
     expected = pca(pca_vcf(tmp_path / "kept.vcf", kept))
     full = pca_vcf(tmp_path / "full.vcf", kept + extra)
-    assert pca(full)[0] != pytest.approx(expected[0])
-    assert pca(full)[1] != pytest.approx(expected[1])
+    assert pca(full) != pytest.approx(expected)
     assert pca(full, mask=write_bed(tmp_path, "chr1\t20\t40\n")) == pytest.approx(expected)
     biallelic = pca_vcf(tmp_path / "biallelic.vcf", kept + extra[:1])
     assert pca(full, strict_biallelic=True) == pytest.approx(pca(biallelic))
@@ -920,13 +905,14 @@ def test_pca_in_windows_tsv(bams, pool_vcf, tmp_path):
     out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, plot=False)
     win = pd.read_csv(out.windows, sep="\t")
     columns = win.columns.tolist()
-    assert columns[columns.index("fst") + 1 : columns.index("fst") + 3] == [
-        "pca_axis1", "shared_axis_var",
+    assert columns[columns.index("fst") + 1 : columns.index("fst") + 4] == [
+        "pc1_female", "pc1_male", "pc1_var",
     ]  # fmt: skip
-    values = win.set_index("contig")["pca_axis1"]
-    assert 0.5 <= values["chr1"] <= 1
-    assert np.isnan(values["chr2"])  # a single site
-    assert 0 <= win.set_index("contig").loc["chr1", "shared_axis_var"] <= 1
+    chr1 = win.set_index("contig").loc["chr1"]
+    assert 0 <= chr1.pc1_female <= 1 and -1 <= chr1.pc1_male <= 1
+    assert chr1.pc1_female**2 + chr1.pc1_male**2 == pytest.approx(1)
+    assert 0.5 <= chr1.pc1_var <= 1
+    assert win.set_index("contig").loc["chr2", ["pc1_female", "pc1_male", "pc1_var"]].isna().all()
 
 
 def make_chunk_bam(path):
@@ -1048,15 +1034,19 @@ def test_multimapping_and_multiallelic_proportions(pool_vcf, tmp_path):
         ],
         nh={0: 2, 3: 1},
     )
-    male = make_bam(tmp_path / "m.bam", [("chr1", 0, "A" * 50, 60), ("chr2", 0, "A" * 30, 60)])
+    male = make_bam(
+        tmp_path / "m.bam",
+        [("chr1", 0, "A" * 50, 60)] * 10 + [("chr2", 0, "A" * 30, 60)],
+    )
     out = run_analysis(pool_vcf, "F", "M", female, male, tmp_path / "o", SMALL, plot=False)
     win = pd.read_csv(out.windows, sep="\t").set_index("contig")
     assert win.loc["chr1", "prop_multimap_female"] == 0.5
     assert win.loc["chr1", "prop_multimap_male"] == 0
     assert np.isnan(win.loc["chr2", "prop_multimap_female"])  # no female read on chr2
-    # of the usable sites, the one with 3 alleles
+    # the site with 3 alleles, per callable base (male depth 10 on all 50 bases of chr1)
     row = win.loc["chr1"]
-    assert row.prop_multiallelic_sites == pytest.approx(1 / row.n_usable_sites)
+    assert row.n_callable_sites == 50
+    assert row.prop_multiallelic_sites == pytest.approx(1 / 50)
 
     bed = write_bed(tmp_path, "chr1\t0\t10\n")  # the female reads are all masked
     masked = run_analysis(
