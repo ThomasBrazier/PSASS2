@@ -1035,3 +1035,37 @@ def test_duplicates_are_reported(tmp_path, pool_vcf, caplog):
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     assert any(f"no read of {male} is flagged as duplicate" in w for w in warnings)
     assert not any(str(female) in w for w in warnings)
+
+
+def test_multimapping_and_multiallelic_proportions(pool_vcf, tmp_path):
+    female = make_bam(
+        tmp_path / "f.bam",
+        [
+            ("chr1", 0, "A" * 10, 60),  # NH=2: multimapping although MAPQ 60
+            ("chr1", 0, "A" * 10, 0),  # no NH, MAPQ 0: multimapping
+            ("chr1", 0, "A" * 10, 60),  # unique
+            ("chr1", 0, "A" * 10, 60),  # NH=1: unique
+        ],
+        nh={0: 2, 3: 1},
+    )
+    male = make_bam(tmp_path / "m.bam", [("chr1", 0, "A" * 50, 60), ("chr2", 0, "A" * 30, 60)])
+    out = run_analysis(pool_vcf, "F", "M", female, male, tmp_path / "o", SMALL, plot=False)
+    win = pd.read_csv(out.windows, sep="\t").set_index("contig")
+    assert win.loc["chr1", "prop_multimap_female"] == 0.5
+    assert win.loc["chr1", "prop_multimap_male"] == 0
+    assert np.isnan(win.loc["chr2", "prop_multimap_female"])  # no female read on chr2
+    # of the usable sites, the one with 3 alleles
+    row = win.loc["chr1"]
+    assert row.prop_multiallelic_sites == pytest.approx(1 / row.n_usable_sites)
+
+    bed = write_bed(tmp_path, "chr1\t0\t10\n")  # the female reads are all masked
+    masked = run_analysis(
+        pool_vcf, "F", "M", female, male, tmp_path / "o2", SMALL, plot=False, mask=bed
+    )
+    mwin = pd.read_csv(masked.windows, sep="\t").set_index("contig")
+    assert np.isnan(mwin.loc["chr1", "prop_multimap_female"])
+
+    params = Params(window_size=50, output_resolution=50, min_map_quality=1)
+    filtered = run_analysis(pool_vcf, "F", "M", female, male, tmp_path / "o3", params, plot=False)
+    fwin = pd.read_csv(filtered.windows, sep="\t").set_index("contig")
+    assert fwin.loc["chr1", "prop_multimap_female"] == pytest.approx(1 / 3)  # only NH=2 is left

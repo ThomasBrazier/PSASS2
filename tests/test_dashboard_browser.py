@@ -8,9 +8,11 @@ import pysam
 import pytest
 
 from pypsass.figures import IgvInfo, render_dashboard
+from pypsass.view import write_dashboard_files
 
 from .conftest import make_bam
 from .test_figures import needs_r, snp_tables, window_table
+from .test_view import start_server
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
@@ -59,7 +61,7 @@ def dashboard(tmp_path_factory) -> Path:
 class Page:
     """An opened dashboard, recording its errors and any network request."""
 
-    def __init__(self, browser, path: Path):
+    def __init__(self, browser, path: Path | str):
         self.page = browser.new_page(viewport={"width": 1200, "height": 900})
         self.errors: list[str] = []
         self.requests: list[str] = []
@@ -72,7 +74,7 @@ class Page:
                 self.requests.append(r.url) if not r.url.startswith(("file:", "blob:")) else None
             ),
         )
-        self.page.goto(f"file://{path}")
+        self.page.goto(path if isinstance(path, str) else f"file://{path}")
 
     def ready(self) -> "Page":
         self.page.wait_for_selector("#plot .main-svg")
@@ -391,6 +393,7 @@ def igv_run(tmp_path_factory) -> dict[str, Path]:
     bounds = {name: (0, length) for name, length in IGV_LENGTHS.items()}
     igv = IgvInfo(IGV_LENGTHS, female.name, male.name, vcf_gz.name, 0)
     render_dashboard(windows, snps, fst, bounds, output, igv=igv)
+    write_dashboard_files(tmp / "dashboard_files.json", female, male, vcf_gz)
     return {
         "dashboard": output,
         "female": female,
@@ -523,3 +526,30 @@ def test_igv_files_are_matched_by_name(igv_page, igv_run):
 
 def test_dashboard_without_igv_has_no_panel(page):
     assert page.page.locator("#igv-panel").count() == 0
+
+
+def test_igv_served_by_pypsass_view_shows_the_files_of_the_run(browser, igv_run):
+    url, stop = start_server(igv_run["dashboard"].parent)
+    page = Page(browser, url + "/").ready()
+    try:
+        page.page.locator("#igv-run-files").wait_for(state="visible")
+        page.page.wait_for_function(
+            "document.getElementById('igv-status').textContent.includes('showing')"
+        )
+        status = page.page.inner_text("#igv-status")
+        assert status.startswith("showing female, male, vcf (the files of the pypsass run)")
+        page.only("chr1")
+        assert igv_locus(page) == ["chr1", 0, 50]
+        assert page.page.evaluate(MISMATCHES, "Female") == {"bases": [9], "coverage": [9]}
+        assert page.errors == []
+        assert page.requests and all(r.startswith(url + "/") for r in page.requests)
+        assert any(r.endswith("/female.bam") for r in page.requests)
+    finally:
+        page.page.close()
+        stop.set()
+
+
+def test_igv_run_button_is_hidden_from_disk(igv_page):
+    # opened from disk, the page cannot read the run's files: only the file picker is offered
+    assert igv_page.page.locator("#igv-run-files").is_hidden()
+    assert "Open the female and male BAM files" in igv_page.page.inner_text("#igv-status")

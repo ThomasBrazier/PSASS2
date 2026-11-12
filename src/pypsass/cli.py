@@ -11,6 +11,7 @@ from pathlib import Path
 from . import __version__
 from .analysis import Params, run_analysis
 from .counts import InputError
+from .view import DEFAULT_PORT, serve
 
 D = Params()
 
@@ -52,6 +53,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=D.figure_contigs,
         help="number of contigs with their own figure, those with the most pool-specific SNPs "
         "in a window (default: %(default)s; 0 for none)",
+    )
+
+    o.add_argument(
+        "--view",
+        nargs="?",
+        type=int,
+        const=DEFAULT_PORT,
+        metavar="PORT",
+        help="once done, serve the dashboard with the run's BAM and VCF files, as pypsass-view "
+        "does (default port: %(const)s)",
     )
 
     a = p.add_argument_group("analysis")
@@ -117,6 +128,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     for path in (out.windows, out.snps, out.fst_sites, out.qc, out.figures, out.dashboard):
         if path is not None:
             print(f"pypsass: wrote {path}", file=sys.stderr)
+    if out.dashboard is not None and args.view is not None:
+        return serve(args.output_dir, port=args.view)
+    if out.dashboard is not None:
+        print(f"pypsass: to see the reads in the dashboard: pypsass-view {args.output_dir}",
+              file=sys.stderr)  # fmt: skip
     return 0
 
 

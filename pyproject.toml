@@ -20,6 +20,7 @@ Repository = "https://github.com/ThomasBrazier/pyPSASS"
 
 [project.scripts]
 pypsass = "pypsass.cli:main"
+pypsass-view = "pypsass.view:main"
 
 [dependency-groups]
 dev = [

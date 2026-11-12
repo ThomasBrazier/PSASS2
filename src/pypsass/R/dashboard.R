@@ -125,7 +125,9 @@ main = function(args) {
              "<div id=\"plot\"></div>\n",
              if (is.null(igv)) "" else paste0(
                "<section id=\"igv-panel\"><h2>Reads (IGV)</h2>\n",
-               "<div class=\"igv-files\"><label class=\"file-button\">Open BAM and VCF files",
+               "<div class=\"igv-files\"><button id=\"igv-run-files\" type=\"button\" hidden>",
+               "Load the reads of this run</button>\n",
+               "<label class=\"file-button\">Open BAM and VCF files",
                "<input id=\"igv-files\" type=\"file\" multiple ",
                "accept=\".bam,.bai,.csi,.vcf,.gz,.bgz,.tbi\"></label>\n",
                "<span class=\"note\">Read on this computer only, never uploaded.</span></div>\n",

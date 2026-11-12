@@ -86,7 +86,7 @@ log), a line is logged every 5% instead.
 ## Outputs (in the output directory)
 
 - `windows.tsv`: one row per sliding window: `contig start end pos n_usable_sites fst pca_axis1 shared_axis_var avg_het_female
-  avg_het_male pi_female pi_male female_snps male_snps depth_female depth_male avg_mapq_female avg_mapq_male rel_depth_female rel_depth_male depth_ratio_log2`. `pos` is the window
+  avg_het_male pi_female pi_male female_snps male_snps depth_female depth_male avg_mapq_female avg_mapq_male prop_multiallelic_sites prop_multimap_female prop_multimap_male rel_depth_female rel_depth_male depth_ratio_log2`. `pos` is the window
   centre. `n_usable_sites` counts the VCF SNP sites outside the `--mask` regions with depth ≥
   `--min-depth` in both pools, excluding sites where both pools are fixed for the same allele.
   `pca_axis1` is the share of the window's variance on the first axis of a PCA of the two pools, and
@@ -104,6 +104,8 @@ log), a line is logged every 5% instead.
 `n_alleles` is the number of alleles of the site in the VCF (REF + ALTs; 2 for a biallelic SNP).
 - `figure/`: the figures (see [Figures](#figures)).
 - `dashboard.html`: the interactive dashboard (see [Dashboard](#dashboard)).
+- `dashboard_files.json`: the absolute paths of the BAM and VCF files of the run and of their indexes, for
+  `pypsass-view` (see [Reads (IGV)](#dashboard)). An unindexed VCF is left out, with a warning.
 - `qc_report.txt`: tab-separated read counts per pool (`uniquely_mapped multi_mapped unmapped total
   duplicates duplicates_pct`)
   and mean depth per contig (`contig bases masked_bases female_mean_depth male_mean_depth`).
@@ -169,12 +171,30 @@ needs a running R server.
   responsive.
 - **Metrics:** tick the columns of `windows.tsv`, `pool_specific_snps.tsv` and `fst_sites.tsv` to show,
   with one panel each. Missing values are gaps.
-- **Reads (IGV):** under the plots, **Open BAM and VCF files** loads the two pools' BAM files with their
-  indexes (`.bai` or `.csi`), and optionally the bgzipped VCF with its index (`.tbi` or `.csi`), into an
-  embedded [igv.js](https://github.com/igvteam/igv.js) viewer. The files are read on your computer only:
-  nothing is uploaded and the page makes no network request, so the dashboard holds no reads and the BAMs
-  stay where they are. Files are matched to the female and male pools and the VCF by the names of this run,
-  and can be reassigned with the menus. IGV shows a coverage track and the reads of each pool, filtered as
+- **Reads (IGV):** under the plots, an embedded [igv.js](https://github.com/igvteam/igv.js) viewer shows
+  the reads of the two pools' BAM files, and the VCF. The dashboard holds no reads, and the BAMs stay where
+  they are. There are two ways to load them:
+  - **Served by `pypsass-view`:** the files given to `pypsass` (`--female-bam`, `--male-bam` and `--vcf`,
+    with their indexes) are linked to the dashboard, and the reads load by themselves when the page opens (**Reload the reads of
+    this run** reloads them). `pypsass --view` serves the dashboard right after the analysis. Use this
+    when the browser runs on another computer than the files (a server, a dev container), since a file
+    picker only shows the files of the browser's computer:
+
+    ```bash
+    pypsass-view pypsass_out          # then open http://127.0.0.1:8765/
+    ```
+
+    The command serves `dashboard.html` and the files listed in `dashboard_files.json`, and nothing else, to
+    this computer only (`--host 0.0.0.0` serves them to the whole network; `--port` changes the port;
+    `--open` opens a browser). It needs the files where they were for the run. Over SSH or in a dev
+    container, forward the port (VS Code does it by itself).
+  - **Opened from disk:** a page opened from disk cannot read files by their path, so **Open BAM and VCF
+    files** loads the BAM files with their indexes (`.bai` or `.csi`), and optionally the bgzipped VCF with
+    its index (`.tbi` or `.csi`). They are read on your computer only: nothing is uploaded and the page makes
+    no network request. Files are matched to the female and male pools and the VCF by the names of this
+    run, and can be reassigned with the menus.
+
+  IGV shows a coverage track and the reads of each pool, filtered as
   for depth (no duplicate, secondary, supplementary or QC-fail reads, nor reads below
   `--min-map-quality`), and the VCF records.
   - **Linked to the plots:** with one contig selected, IGV shows the plots' region (the middle 50 kb of a
@@ -231,6 +251,11 @@ xorg-libxrandr libgbm libxkbcommon alsa-lib nss nspr`, then
   were removed. A SNP's `mapq_*` is the mean over the pool's reads aligned to that base, whichever
   allele they carry. A window's `avg_mapq_*` is the mean over all read bases on its unmasked bases, so
   it is weighted by coverage. Both are `NA` without reads.
+- `prop_multiallelic_sites` is the share of a window's usable sites (those counted by `n_usable_sites`)
+  with more than 2 alleles (REF + ALT in the VCF record); `NA` without usable site.
+  `prop_multimap_female` / `prop_multimap_male` are the share of the pool's read bases, on the window's
+  unmasked bases, from multimapping reads (`NH` above 1, or MAPQ 0 when there is no `NH` tag). They use the
+  reads counted for depth, so with `--min-map-quality` above 0 the MAPQ 0 reads are gone; `NA` without reads.
 - An allele is **specific to a pool** when it is at `--freq-het` ± `--range-het` in that pool and at
   `--freq-hom` ± `--range-hom` in the other one (REF and each ALT allele are tested; `allele` in `pool_specific_snps.tsv` is the specific allele itself,
   so a multiallelic site can give a row per allele). Window columns

@@ -1,0 +1,319 @@
+I compared pyPSASS with the PSASS C++ source at commit fcbb48d (15 Jan 2021, the latest), reading analyze.cpp, pair_data.cpp,
+  pool_data.cpp, pileup.cpp and output_handler.cpp. PSASS isn't installed here, so I didn't run it. The FST figures below come from
+  re-coding its window formula on the data-test VCF.
+
+  Summary: all the default settings match, but most of the methods behind them don't. The biggest differences are where allele counts come
+  from, the FST estimator, and how windows are placed. Your README says values "can differ slightly" from PSASS (README.md:177). On the
+  test data, pyPSASS's window FST averages 20% higher than PSASS's formula gives on the same sites.
+
+  Methodological differences
+
+  1. Input data. PSASS makes its own pileup (psass pileup) and analyses every base of the genome. pyPSASS takes allele counts from the
+  VCF's AD field and uses the BAMs only for depth and MAPQ. So in pyPSASS:
+  - Only sites the variant caller emitted are considered, and the caller's own base-quality, duplicate and MAPQ filters shape the counts.
+  - PSASS counts every base it sees, including sequencing errors.
+
+  2. Read filtering.
+  - PSASS: filters only on MAPQ. Duplicate, secondary, supplementary and QC-fail reads are all counted, both in depth and in allele counts.
+    It uses no base-quality filter.
+  - pyPSASS: excludes those flags from BAM depth (_EXCLUDE_FLAGS). --min-map-quality applies to the BAM depth and MAPQ only, not to the VCF
+    AD counts.
+
+  3. Bugs in the PSASS pileup (pileup.cpp:process_file):
+  - Bases are read at bam_seqi(seq, j - mapping_position), and that offset restarts at 0 for every CIGAR M block. Soft clips, insertions
+    and blocks after a deletion therefore take bases from the wrong part of the read. Depth is still right, but allele identities are wrong
+    for those reads.
+  - Only M operations are counted, so reads aligned with =/X add nothing.
+  - Counts are stored as uint16, so they wrap above 65,535×.
+
+  4. Depth threshold. PSASS requires depth > min_depth, so the default effectively means ≥ 11. pyPSASS requires >= min_depth. PSASS depth
+  is A+T+C+G+N; pyPSASS uses the sum of AD.
+
+  5. Per-site FST.
+  - PSASS: PoPoolation2 style, (πT − πW)/πT.
+    - πT is computed from the mean frequency of the two pools, corrected by min(n1,n2)/(min−1).
+    - In πW, the correction depth/(depth−1) divides two uint16 values, so it truncates to 1 for any depth > 2. πW is effectively
+      uncorrected, which biases FST downward.
+    - There is no depth filter on the FST-positions output, N is counted as an allele, and a site is written when fst > min_fst.
+  - pyPSASS: Hudson-like 1 − Hw/Hb with Hb = 1 − Σp1·p2. Sites need enough depth, all alleles are used, values can be negative, and a site
+    is written when fst >= min_fst.
+
+  6. Window FST (the main difference).
+  - PSASS: the Karlsson et al. (2007) estimator, max(0, ΣN/ΣD).
+    - At each site, N = (p1−p2)² − h1/n1 − h2/n2 and D = N + h1 + h2.
+    - A site counts only if each pool has exactly 2 alleles. A site fixed in one pool (one allele), or with a third allele from a
+      sequencing error, adds nothing. That includes the textbook XY site, where females are fixed and males are at 0.5. Whether such sites
+      count therefore depends on error reads.
+    - The window value is 0 when undefined.
+  - pyPSASS: the ratio of sums 1 − ΣHw/ΣHb. It counts fixed-in-one-pool and multiallelic sites, isn't clipped at 0, and is NaN when
+    undefined.
+
+  Measured on data-test, 201 windows, with both formulas applied to the same VCF sites:
+
+  ┌─────────────────────────────┬──────────────────┬───────────────────────────────────────┐
+  │                             │ pyPSASS (Hudson) │       PSASS formula (Karlsson)        │
+  ├─────────────────────────────┼──────────────────┼───────────────────────────────────────┤
+  │ Sites used                  │ 39,581           │ 29,769 (needs 2 alleles in each pool) │
+  ├─────────────────────────────┼──────────────────┼───────────────────────────────────────┤
+  │ Mean window FST             │ 0.0647           │ 0.0545                                │
+  ├─────────────────────────────┼──────────────────┼───────────────────────────────────────┤
+  │ Range                       │ 0.037 – 0.171    │ 0.030 – 0.176                         │
+  ├─────────────────────────────┼──────────────────┼───────────────────────────────────────┤
+  │ Correlation between the two │ 0.965            │                                       │
+  └─────────────────────────────┴──────────────────┴───────────────────────────────────────┘
+
+  The two give the same pattern along the genome, but pyPSASS values are about 0.01 higher on average. Around 35% of pyPSASS per-site FST
+  values are negative, a value PSASS can't produce in windows.
+
+  7. Pool-specific SNPs.
+  - PSASS: open intervals, 0.35 < f < 0.65 and f > 0.95. It tests all 6 categories (A/T/C/G/N/Other), so N and "other" can trigger a call.
+    It writes one row per site and pool, and offers --group-snps to merge runs of consecutive SNPs.
+  - pyPSASS: closed intervals, |f−0.5| ≤ 0.15 and |f−1| ≤ 0.05, over VCF alleles only. It writes one row per (site, allele), so a site can
+    produce more than one row. It has no --group-snps.
+  - Window counts work the same way in both: one per site per pool.
+  
+  8. Window placement.
+  - PSASS: windows are centred, and Position is the window centre (0-based).
+    - The first windows are only partly filled; the window at 0 covers [0, 50 kb].
+    - At the contig end, process_contig_end drops output_resolution/2 bases per output step, so the last windows don't match the regular
+      spacing.
+    - Contigs shorter than half a window (50 kb) produce no output.
+  - pyPSASS: windows are anchored at their start, [start, start+w) clipped at the contig end, with start, end and pos (midpoint) columns.
+    Every contig gets output.
+  - Because of this, rows can't be joined on position directly.
+  
+  9. Depth outputs.
+
+  ┌──────────────┬───────────────────────────────────────────────────────────────────┬────────────────────────────────────────────────┐
+  │              │                               PSASS                               │                    pyPSASS                     │
+  ├──────────────┼───────────────────────────────────────────────────────────────────┼────────────────────────────────────────────────┤
+  │ Absolute     │ Mean over all window bases                                        │ Mean over unmasked bases                       │
+  │ depth        │                                                                   │                                                │
+  ├──────────────┼───────────────────────────────────────────────────────────────────┼────────────────────────────────────────────────┤
+  │ Relative     │ Window mean ÷ the pool's genome-wide mean                         │ Window ÷ the pool's median window depth        │
+  │ depth        │                                                                   │                                                │
+  ├──────────────┼───────────────────────────────────────────────────────────────────┼────────────────────────────────────────────────┤
+  │ Depth ratio  │ Raw Σdepth_f/Σdepth_m, not normalised by library size (1 when     │ log2(rel_f/rel_m), normalised (NaN when depth  │
+  │              │ depth is low)                                                     │ is low)                                        │
+  └──────────────┴───────────────────────────────────────────────────────────────────┴────────────────────────────────────────────────┘
+
+  10. Features only one tool has.
+  - PSASS only: gene metrics from a GFF (--gff-file), PoPoolation2 sync input, --group-snps.
+  - pyPSASS only: π and heterozygosity per pool, MAPQ, pca_axis1 and shared_axis_var, --mask, --region, --strict-biallelic, the QC report,
+    R figures and the dashboard.
+
+  Methods
+
+  ┌─────────────┬────────────────────────────────────┬────────────────────────────────────────────────────┬──────────────────────────┐
+  │   Aspect    │            PSASS (C++)             │                      pyPSASS                       │          Effect          │
+  ├──────────────┼─────────────────────────────────┼──────────────────────────────────────────────────┼───────────────────────────────┤
+  │ Workflow     │ pileup → analyze                │ One command, VCF + BAM                           │ —                             │
+  ├──────────────┼─────────────────────────────────┼──────────────────────────────────────────────────┼───────────────────────────────┤
+  │ Allele       │ Own pileup, every base,         │ VCF AD, SNP records only                         │ Different site set and counts │
+  │ counts       │ A/T/C/G/N/Other                 │                                                  │                               │
+  ├──────────────┼─────────────────────────────────┼──────────────────────────────────────────────────┼───────────────────────────────┤
+  │ Read flags      │ Not filtered (dups etc.        │ Unmapped/secondary/supp/QC-fail/dup excluded    │ Depth higher in PSASS        │
+  │                 │ counted)                       │ from depth                                      │                              │
+  ├─────────────────┼────────────────────────────────┼─────────────────────────────────────────────────┼──────────────────────────────┤
+  │ MAPQ filter    │ Applied to all counts                    │ BAM depth/MAPQ only, not to AD              │ —                       │
+  ├────────────────┼──────────────────────────────────────────┼─────────────────────────────────────────────┼─────────────────────────┤
+  │ Base quality   │ None                                     │ None for depth; caller's own for AD         │ —                       │
+  ├────────────────┼──────────────────────────────────────────┼─────────────────────────────────────────────┼─────────────────────────┤
+  │ CIGAR handling │ M only; read-offset bug                  │ Handled by pysam                            │ PSASS alleles wrong     │
+  │                │                                          │                                             │ after clips/indels      │
+  ├──────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────┼────────────────────────┤
+  │ Depth test       │ > min_depth                             │ >= min_depth                                │ Off by one             │
+  ├──────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────┼────────────────────────┤
+  │ Indels           │ Ignored                                 │ Records dropped                             │ Similar                │
+  ├──────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────┼────────────────────────┤
+  │ Multiallelic     │ Excluded from window FST                │ Kept (--strict-biallelic to drop)           │ —                      │
+  │ sites            │                                         │                                             │                        │
+  ├──────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────┼────────────────────────┤
+  │ Per-site FST     │ PoPoolation2 (πT−πW)/πT; πW uncorrected │ Hudson 1 − Hw/Hb, depth-filtered            │ Different estimator    │
+  │                  │  (integer division); no depth filter    │                                             │                        │
+  ├──────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────┼────────────────────────┤
+  │ Window FST       │ Karlsson ΣN/ΣD, both pools biallelic,   │ 1 − ΣHw/ΣHb, all sites, can be < 0, NaN if  │ +0.01 on average here  │
+  │                  │ clipped ≥ 0, 0 if undefined             │ undefined                                   │                        │
+  ├──────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────┼────────────────────────┤
+  │ Sites fixed in   │ Left out of window FST                  │ Counted                                     │ Affects sex-linked     │
+  │ one pool         │                                         │                                             │ windows                │
+  ├──────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────┼────────────────────────┤
+  │ Specific-SNP     │ Open intervals, 6 categories incl.      │ Closed intervals, VCF alleles               │ Edge cases             │
+  │ test             │ N/Other                                 │                                             │                        │
+  ├──────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────┼────────────────────────┤
+  │ SNP output       │ One row per site and pool               │ One row per (site, allele)                  │ —                      │
+  ├──────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────┼────────────────────────┤
+  │ Consecutive SNPs │ --group-snps                            │ —                                           │ —                      │
+  ├──────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────┼────────────────────────┤
+  │ Window anchor    │ Centred; Position = centre              │ Start-anchored; start/end/pos columns       │ Not joinable directly  │
+  ├──────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────┼────────────────────────┤
+  │ Contig edges     │ Partly filled start; irregular end; <   │ Clipped at contig end; all contigs output   │ —                      │
+  │                  │ 50 kb no output                         │                                             │                        │
+  ├──────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────┼────────────────────────┤
+  │ Relative depth   │ ÷ genome-wide mean                      │ ÷ median window                             │ —                      │
+  ├──────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────┼────────────────────────┤
+  │ Depth ratio      │ Raw sum ratio                           │ log2 of normalised ratio                    │ Different scale        │
+  ├──────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────┼────────────────────────┤
+  │ Masking / region │ —                                       │ --mask, --region                            │ —                      │
+  ├──────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────┼────────────────────────┤
+  │ Gene metrics     │ GFF                                     │ —                                           │ —                      │
+  └──────────────────┴─────────────────────────────────────────┴─────────────────────────────────────────────┴────────────────────────┘
+
+  Settings
+
+  ┌──────────────────────────┬───────────────┬─────────────────┬─────────────────────────────────┐
+  │         Setting          │ PSASS default │ pyPSASS default │      Difference in meaning      │
+  ├──────────────────────────┼───────────────┼─────────────────┼─────────────────────────────────┤
+  │ --window-size            │ 100,000       │ 100,000         │ Centred vs start-anchored       │ 
+  ├──────────────────────────┼───────────────┼─────────────────┼─────────────────────────────────┤
+  │ --output-resolution      │ 10,000          │ 10,000                    │ Same                            │
+  ├──────────────────────────┼─────────────────┼───────────────────────────┼─────────────────────────────────┤
+  │ --min-depth              │ 10              │ 10                        │ > vs >=; PSASS depth includes N │
+  ├──────────────────────────┼─────────────────┼───────────────────────────┼─────────────────────────────────┤
+  │ --freq-het / --range-het │ 0.5 / 0.15      │ 0.5 / 0.15                │ Open vs closed interval         │
+  ├──────────────────────────┼─────────────────┼───────────────────────────┼─────────────────────────────────┤
+  │ --freq-hom / --range-hom │ 1.0 / 0.05      │ 1.0 / 0.05                │ > vs >= at 0.95                 │
+  ├──────────────────────────┼─────────────────┼───────────────────────────┼─────────────────────────────────┤
+  │ --min-fst                │ 0.1             │ 0.1                       │ > vs >=; different per-site FST │
+  ├──────────────────────────┼─────────────────┼───────────────────────────┼─────────────────────────────────┤
+  │ --min-map-quality        │ 0 (pileup)      │ 0                         │ Different scope                 │
+  ├──────────────────────────┼─────────────────┼───────────────────────────┼─────────────────────────────────┤
+  │ --group-snps             │ off             │ not available             │ —                               │
+  ├──────────────────────────┼─────────────────┼───────────────────────────┼─────────────────────────────────┤
+  │ Pool names               │ females / males │ Required VCF sample names │ —                               │
+  └──────────────────────────┴─────────────────┴───────────────────────────┴─────────────────────────────────┘
+
+  Things to decide
+
+  1. README wording: "differ slightly" understates it. The window FST is a different estimator, roughly 20% higher here.
+  2. Matching PSASS exactly: if you want that, add the Karlsson ΣN/ΣD estimator as an option. Also decide whether you want PSASS's >
+     thresholds. I'd keep PSASS's pileup quirks (no flag filtering, the read-offset bug, the integer division) out of pyPSASS; those look
+     like bugs, not intended methods.
+  3. Comparing outputs with PSASS: align the windows first (PSASS Position + 1 = your pos), and use relative depth, not the depth ratio.
+
+  The comparison script is at /tmp/claude-138514/-workspaces-pyPSASS/dbecc6cc-cd13-4bf9-855f-e42b7690e64f/scratchpad/cmp_fst.py. I can also
+  publish this report as a shareable page.
+  
+  
+  
+  
+  PSASS-workflow (commit 77e488a, 26 Mar 2021) is a Snakemake pipeline that runs bwa mem → samtools sort/merge/rmdup → psass pileup -q 0 →
+  psass analyze, once for each of three presets. I compared it with your actual upstream pipeline, which I read from the headers of the
+  BAMs, the VCF and markdup_stats.txt, and with pyPSASS.
+
+  Summary: the workflow fixes one PSASS problem from my previous report by physically removing duplicates. But it changes the analysis
+  settings away from PSASS's own defaults, and one of its presets can't call any pool-specific SNPs. Your pipeline reads data more strictly
+  than the workflow (MAPQ ≥ 20, base quality ≥ 20). pyPSASS loses about 20% of the VCF records, though, because freebayes merges nearby
+  variants into complex records that pyPSASS drops.
+
+  Pipeline steps
+
+  ┌──────────────────┬───────────────────────────────┬─────────────────────────────────────────────────────────────┬──────────────────┐
+  │       Step       │        PSASS-workflow         │                   Your pipeline + pyPSASS                   │      Effect      │
+  ├──────────────────┼───────────────────────────────┼─────────────────────────────────────────────────────────────┼──────────────────┤
+  │ Assembly         │ One assembly                  │ Two haplotype assemblies (hap1/hap2), each analysed on its  │ —                │
+  │                  │                               │ own                                                         │                  │
+  ├──────────────────┼───────────────────────────────┼─────────────────────────────────────────────────────────────┼──────────────────┤
+  │ Read trimming    │ None                          │ Trimmomatic (paired reads)                                  │ More soft clips  │
+  │                  │                               │                                                             │ in the workflow  │
+  ├──────────────────┼───────────────────────────────┼─────────────────────────────────────────────────────────────┼──────────────────┤
+  │ Aligner          │ bwa mem 0.7.17 → CRAM         │ minibwa 0.7-r421 → BAM                                      │ —                │
+  ├──────────────────┼───────────────────────────────┼─────────────────────────────────────────────────────────────┼──────────────────┤
+  │ Duplicates       │ samtools rmdup: removed from  │ samtools markdup: flagged and kept (6.0% of reads in the    │ See 1 below      │
+  │                  │ the file                      │ female pool)                                                │                  │
+  ├──────────────────┼───────────────────────────────┼─────────────────────────────────────────────────────────────┼──────────────────┤
+  │                  │ psass pileup -q 0: every      │ freebayes --pooled-continuous, MAPQ ≥ 20, base quality ≥    │ See 2 and 3      │
+  │ Allele counts    │ base, no base-quality filter  │ 20, alternate allele needs ≥ 2 reads and ≥ 5%, at most 4    │ below            │
+  │                  │                               │ alleles                                                     │                  │
+  ├──────────────────┼───────────────────────────────┼─────────────────────────────────────────────────────────────┼──────────────────┤
+  │ Depth            │ Same pileup (MAPQ ≥ 0)        │ BAM depth, --min-map-quality 0 by default                   │ See 2 below      │
+  ├──────────────────┼───────────────────────────────┼─────────────────────────────────────────────────────────────┼──────────────────┤
+  │ Callability /    │ None                          │ BED files exist in data/ (pyPSASS reads none unless given   │ —                │
+  │ mappability      │                               │ as --mask)                                                  │                  │
+  ├──────────────────┼───────────────────────────────┼─────────────────────────────────────────────────────────────┼──────────────────┤
+  │ Pools            │ Every pair of pools in the    │ Exactly two pools                                           │ —                │
+  │                  │ config                        │                                                             │                  │
+  ├──────────────────┼───────────────────────────────┼─────────────────────────────────────────────────────────────┼──────────────────┤
+  │ Gene metrics     │ Optional GFF                  │ None                                                        │ —                │
+  ├──────────────────┼───────────────────────────────┼─────────────────────────────────────────────────────────────┼──────────────────┤
+  │ Plots            │ circos_plot rule is a stub    │ R figures + dashboard                                       │ —                │
+  │                  │ (echo nothing)                │                                                             │                  │
+  └──────────────────┴───────────────────────────────┴─────────────────────────────────────────────────────────────┴──────────────────┘
+
+  Analysis settings
+
+  ┌───────────────────┬──────────────────────┬──────────────────┬────────────────────┬───────────────────────┬─────────────────┐
+  │      Setting      │ PSASS binary default │ Workflow default │ Workflow stringent │ Workflow small_window │     pyPSASS default     │
+  ├───────────────────┼──────────────────────┼──────────────────┼────────────────────┼───────────────────────┼─────────────────────────┤
+  │ Window size       │ 100,000              │ 50,000           │ 50,000             │ 5,000                 │ 100,000                 │
+  ├───────────────────┼──────────────────────┼──────────────────┼────────────────────┼───────────────────────┼─────────────────────────┤
+  │ Output resolution │ 10,000               │ 1,000            │ 1,000              │ 500                   │ 10,000                  │
+  ├───────────────────┼──────────────────────┼──────────────────┼────────────────────┼───────────────────────┼─────────────────────────┤
+  │ Het frequency     │ 0.5 ± 0.15           │ 0.5 ± 0.15       │ 0.5 ± 0.05         │ 0.5 ± 0.15            │ 0.5 ± 0.15              │
+  ├───────────────────┼──────────────────────┼──────────────────┼────────────────────┼───────────────────────┼─────────────────────────┤
+  │ Hom frequency     │ 1 ± 0.05             │ 1 ± 0.05         │ 1 ± 0              │ 1 ± 0.05              │ 1 ± 0.05                │
+  ├───────────────────┼──────────────────────┼──────────────────┼────────────────────┼───────────────────────┼─────────────────────────┤
+  │ --group-snps      │ off                  │ on               │ on                 │ on                    │ not available           │
+  ├───────────────────┼──────────────────────┼──────────────────┼────────────────────┼───────────────────────┼─────────────────────────┤
+  │ Min depth         │ 10                   │ 10               │ 10                 │ 10                    │ 10                      │
+  ├───────────────────┼──────────────────────┼──────────────────┼────────────────────┼───────────────────────┼─────────────────────────┤
+  │ Min MAPQ          │ 0                    │ 0                │ 0                  │ 0                     │ 0 (BAM), 20 (freebayes) │
+  └───────────────────┴──────────────────────┴──────────────────┴────────────────────┴───────────────────────┴─────────────────────────┘
+
+  pyPSASS matches the PSASS binary's defaults, but most published PSASS results come from this workflow. With its 50 kb / 1 kb presets,
+  PSASS windows are half as wide, output 10 times more often, and counts of consecutive SNPs are merged.
+
+  Findings
+
+  1. Duplicates. The workflow removes duplicates from the file, which works around PSASS pileup's lack of flag filtering. It doesn't help
+  with supplementary alignments, which bwa mem writes and PSASS still counts twice. Your BAMs keep the duplicates but flag them; pyPSASS
+  drops flagged duplicates from depth, and freebayes ignores them by default. The two approaches end up roughly equivalent.
+
+  2. MAPQ and base quality.
+  - Workflow: -q 0, so reads that map to several places (MAPQ 0 from bwa) count towards both allele counts and depth, and no base-quality
+    filter is applied.
+  - pyPSASS: allele counts are MAPQ ≥ 20 and base quality ≥ 20 (set by freebayes), but BAM depth uses MAPQ ≥ 0 by default. So within one
+    pyPSASS run:
+    - Depth and relative depth include multi-mapping reads, but AD doesn't.
+    - In pi_female/pi_male, the bases counted as callable (the denominator) use MAPQ ≥ 0, while the heterozygosity (the numerator) comes
+      from MAPQ ≥ 20 counts. π is biased slightly downward in repeats.
+  - --min-map-quality 20 would make the two consistent. It is also closer to the workflow's effect after rmdup, but stricter than its
+    MAPQ 0.
+
+  3. Sites lost to freebayes haplotype calling. Record types in data-test:
+  - SNP: 41,512 (68.5%)
+  - Complex or MNP: about 12,200 (20%)
+  - Indel: about 6,300 (10%)
+
+  pyPSASS drops any record that isn't a pure SNP, so the SNPs inside complex and MNP records are lost. PSASS sees each of those bases in
+  its pileup. This probably lowers pyPSASS's pool-specific SNP counts in variable regions compared with the workflow. Splitting those
+  records into SNPs before pyPSASS (bcftools norm -a or vcfallelicprimitives -kg) would recover them. Check that AD is split correctly
+  afterwards.
+
+  4. The stringent preset calls no SNPs in PSASS. range-hom: 0 makes min_hom = 1.0, and PSASS tests freq > min_hom. A frequency can't be
+  above 1.0, so stringent_snps.tsv and the window SNP counts are always 0. pyPSASS's closed interval (|f − 1| ≤ 0) does work with these
+  settings. Anyone comparing with workflow output from this preset should know this.
+
+  5. --group-snps. All three presets turn it on, so runs of adjacent pool-specific SNPs count as one. pyPSASS counts every site, so its
+  female_snps/male_snps will be higher where SNPs cluster. Adding a grouping option would allow a like-for-like comparison.
+
+  6. Rare alleles. freebayes doesn't report an allele unless it has at least 2 reads and 5%. PSASS keeps every base, sequencing errors
+  included. Recall from my previous report that PSASS only uses a site in window FST if each pool has exactly 2 alleles. With error reads
+  in its pileup, PSASS can therefore drop or keep a site differently from pyPSASS. Error alleles matter less to pyPSASS, but very
+  low-frequency real variants are missing from its VCF.
+
+  7. Soft clips. Untrimmed reads from bwa mem carry many soft clips. They trigger the PSASS read-offset bug from my previous report (wrong
+  bases after clips and indels), so the workflow's PSASS allele counts are affected. pyPSASS isn't.
+
+  Recommendations
+
+  1. To compare with workflow output, run pyPSASS with --window-size 50000 --output-resolution 1000. Expect higher SNP counts until it has
+     a --group-snps-like option.
+  2. Use --min-map-quality 20 so depth and π use the same reads as freebayes.
+  3. Split complex and MNP records into SNPs before pyPSASS to get back the ~20% of records it drops.
+  4. Use callability/hap1.non_callable.bed as --mask if you want callability filtering. mappable.bed lists regions to keep, so it would
+     need to be inverted first (bedtools complement) to work as a mask.
+  5. Don't try to reproduce the workflow's stringent preset. Under PSASS it produces no SNPs.
+
+  All of this comes from reading the code and file headers, plus the record-type count on data-test. I haven't run PSASS or the workflow. I
+  can combine this with the previous report into one shareable page if that would help.

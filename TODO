@@ -5,19 +5,23 @@
 [ ] Save progress at each contig; restart from progress
 [ ] Save output/intermediate files, just regenerate figures --figures
 [ ] In qc_report.txt add % in addition to numbers
-[ ] Plot the reads in the dashboard(IGV-like)
+[x] Plot the reads in the dashboard (IGV-like)
 [ ] Dashboard. download plot as R/ggplot code
 [x] Dashboard. Auto-rescale with double click
 [ ] Ratio pi. Ratio avg_het.
-[ ] Watch duplicates. drop them when parsed
+[x] Watch duplicates. drop them when parsed. report number
 [x] Relative depth
+[ ] Gviz for static read alignement tracks
+[x] Proportion sites > 2 alleles
+[x] Proportion multimapping reads
+[x] Plots. Alternate two tones for consecutive contigs
 
 [ ] pyPSASS loses about 20% of the VCF records, though, because freebayes merges nearby
   variants into complex records that pyPSASS drops.
-[ ] gVCF
+[x] gVCF
 
 [ ] PSASS --group-snps   
-[ ] SASS makes its own pileup (psass pileup) and analyses every base of the genome. pyPSASS takes allele counts from the
+[ ] PSASS makes its own pileup (psass pileup) and analyses every base of the genome. pyPSASS takes allele counts from the
   VCF's AD field and uses the BAMs only for depth and MAPQ. -> use gVCF, all bases
 
 

@@ -47,14 +47,18 @@ class ReadCounts:
 
 @dataclass(frozen=True)
 class BaseMapq:
-    """Per-base mapping quality over an interval: the sum and the number of aligned reads."""
+    """Per-base mapping quality over an interval: the sum and the number of aligned reads.
+
+    ``n_multi`` is the number of those reads that are multimapping (see ``is_multimapping``).
+    """
 
     total: np.ndarray
     n_reads: np.ndarray
+    n_multi: np.ndarray
 
     @classmethod
     def empty(cls, size: int) -> BaseMapq:
-        return cls(np.zeros(size, dtype=np.int64), np.zeros(size, dtype=np.int64))
+        return cls(*(np.zeros(size, dtype=np.int64) for _ in range(3)))
 
 
 def parse_region(
@@ -161,6 +165,13 @@ class BamScan:
         return self.mapq.n_reads
 
 
+def is_multimapping(r: pysam.AlignedSegment) -> bool:
+    """Whether a mapped read is multimapping: ``NH`` above 1 or, without that tag, MAPQ 0."""
+    if r.has_tag("NH"):
+        return int(r.get_tag("NH")) > 1
+    return r.mapping_quality == 0
+
+
 class _ReadCounter:
     """Counts reads by mapping status, as ``count_reads`` does."""
 
@@ -174,7 +185,7 @@ class _ReadCounter:
         if flag & pysam.FUNMAP:
             self.unmapped += 1
             return
-        if int(r.get_tag("NH")) > 1 if r.has_tag("NH") else r.mapping_quality == 0:
+        if is_multimapping(r):
             self.multi += 1
         else:
             self.unique += 1
@@ -194,10 +205,13 @@ class _BlockSums:
         self.n_reads = np.zeros(self.size + 1, dtype=np.int64)
         self.blocks: list[tuple[int, int]] = []
         self.weights: list[int] = []
+        self.multi: list[int] = []
+        self.n_multi = np.zeros(self.size + 1, dtype=np.int64)
 
-    def add(self, blocks: list[tuple[int, int]], weight: int) -> None:
+    def add(self, blocks: list[tuple[int, int]], weight: int, multi: bool) -> None:
         self.blocks += blocks
         self.weights += [weight] * len(blocks)
+        self.multi += [int(multi)] * len(blocks)
         if len(self.blocks) >= _FLUSH_BLOCKS:
             self.flush()
 
@@ -208,18 +222,21 @@ class _BlockSums:
         w = np.array(self.weights, dtype=np.int64)
         keep = b[:, 0] < b[:, 1]  # blocks outside the interval are clipped to nothing
         lo, hi, w = b[keep, 0], b[keep, 1], w[keep]
+        m = np.array(self.multi, dtype=np.int64)[keep]
         n = self.size + 1
         self.total += np.bincount(lo, w, n).astype(np.int64)
         self.total -= np.bincount(hi, w, n).astype(np.int64)
         self.n_reads += np.bincount(lo, minlength=n) - np.bincount(hi, minlength=n)
+        self.n_multi += np.bincount(lo, m, n).astype(np.int64) - np.bincount(hi, m, n).astype(np.int64)
         self.blocks.clear()
         self.weights.clear()
+        self.multi.clear()
 
     def result(self) -> BaseMapq:
         self.flush()
         reads = np.cumsum(self.n_reads)[:-1]
         # weights are MAPQ + 1 (see scan_bam): remove the 1 per read
-        return BaseMapq(np.cumsum(self.total)[:-1] - reads, reads)
+        return BaseMapq(np.cumsum(self.total)[:-1] - reads, reads, np.cumsum(self.n_multi)[:-1])
 
 
 def scan_bam(
@@ -250,7 +267,7 @@ def scan_bam(
                 continue
             # 1 is added to the MAPQ so that MAPQ 0 reads still count in n_reads; it is removed
             # in _BlockSums.result
-            sums.add(r.get_blocks(), r.mapping_quality + 1)
+            sums.add(r.get_blocks(), r.mapping_quality + 1, is_multimapping(r))
     return BamScan(sums.result(), counter.counts())
 
 

@@ -28,6 +28,7 @@ from .figures import IgvInfo, check_r, render_dashboard, render_figures
 from .mask import BedMask
 from .progress import Progress
 from .vcf import read_vcf_counts, vcf_contigs
+from .view import DASHBOARD_NAME, FILES_NAME, write_dashboard_files
 
 R = TypeVar("R")
 
@@ -304,13 +305,14 @@ def window_frame(
     if stats is None:
         pos0 = np.empty(0, dtype=np.int64)
         zeros = np.zeros(0)
-        hw, hb, nsite, sf, sm, het_f, het_m = (zeros,) * 7
+        hw, hb, nsite, multiallelic, sf, sm, het_f, het_m = (zeros,) * 8
         pca_sums = [zeros] * 6
     else:
         pos0 = stats.pos - 1
         # unusable sites (nan) contribute nothing to the window sums
         hw, hb = np.nan_to_num(stats.hw), np.nan_to_num(stats.hb)
         nsite = (hb > 0).astype(float)
+        multiallelic = ((hb > 0) & (stats.n_alleles > 2)).astype(float)
         sf, sm = stats.female_specific.astype(float), stats.male_specific.astype(float)
         het_f, het_m = stats.het_f, stats.het_m
         pca_sums = _pca_site_sums(stats, hb > 0)
@@ -344,6 +346,12 @@ def window_frame(
         n_reads = base_sum(mapq.n_reads * ~masked)
         return _ratio_or_nan(base_sum(mapq.total * ~masked), n_reads)
 
+    def prop_multimap(mapq: BaseMapq | None) -> np.ndarray:
+        if mapq is None:
+            return np.full(len(starts), np.nan)
+        n_reads = base_sum(mapq.n_reads * ~masked)
+        return _ratio_or_nan(base_sum(mapq.n_multi * ~masked), n_reads)
+
     def diversity(depth: np.ndarray, het: np.ndarray) -> np.ndarray:
         callable_bases = (depth >= p.min_depth) & ~masked
         n_callable = base_sum(callable_bases)
@@ -375,6 +383,9 @@ def window_frame(
             "depth_male": mean_depth(depth_m),
             "avg_mapq_female": mean_mapq(mapq_f),
             "avg_mapq_male": mean_mapq(mapq_m),
+            "prop_multiallelic_sites": _ratio_or_nan(wsum(multiallelic), n_usable_sites),
+            "prop_multimap_female": prop_multimap(mapq_f),
+            "prop_multimap_male": prop_multimap(mapq_m),
         }
     )
 
@@ -399,6 +410,7 @@ class Outputs:
     figures: Path | None
     dashboard: Path | None
     qc: Path
+    dashboard_files: Path | None = None  # the BAM and VCF files, for pypsass-view
 
 
 def _names(names: Iterable[str]) -> str:
@@ -768,8 +780,9 @@ def _output_paths(output_dir: Path, plot: bool) -> Outputs:
         snps=output_dir / "pool_specific_snps.tsv",
         fst_sites=output_dir / "fst_sites.tsv",
         figures=output_dir / "figure" if plot else None,
-        dashboard=output_dir / "dashboard.html" if plot else None,
+        dashboard=output_dir / DASHBOARD_NAME if plot else None,
         qc=output_dir / "qc_report.txt",
+        dashboard_files=output_dir / FILES_NAME if plot else None,
     )
 
 
@@ -867,6 +880,8 @@ def run_analysis(
     _write_tsv(snps, out.snps)
     _write_tsv(fst_sites, out.fst_sites)
     write_qc_report(out.qc, reads, depth_rows, region, mask)
+    if out.dashboard_files is not None:
+        write_dashboard_files(out.dashboard_files, female_bam, male_bam, vcf)
     igv = IgvInfo(lengths, female_bam.name, male_bam.name, vcf.name, params.min_map_quality)
     _render_graphics(out, bounds, params, region, igv)
     return out
