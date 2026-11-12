@@ -86,7 +86,7 @@ log), a line is logged every 5% instead.
 ## Outputs (in the output directory)
 
 - `windows.tsv`: one row per sliding window: `contig start end pos n_sites_used n_sites_dropped n_callable_sites fst pc1_female pc1_male pc1_var avg_het_female
-  avg_het_male pi_female pi_male female_snps male_snps depth_female depth_male avg_mapq_female avg_mapq_male prop_multiallelic_sites prop_multimap_female prop_multimap_male rel_depth_female rel_depth_male depth_ratio_log2`. `pos` is the window
+  avg_het_male pi_female pi_male female_snps male_snps depth_female depth_male avg_mapq_female avg_mapq_male prop_multiallelic_sites prop_multimap_female prop_multimap_male rel_depth_female rel_depth_male depth_ratio_log2 sex_linkage_score`. `pos` is the window
   centre. `n_sites_used`, `n_sites_dropped` and `n_callable_sites` count the window's sites (see
   [Site counts](#site-counts)).
   `pc1_female`, `pc1_male` and `pc1_var` are the loadings of each pool on the first axis of a PCA of the
@@ -97,6 +97,8 @@ log), a line is logged every 5% instead.
   are each pool's nucleotide diversity per callable base (see Method; `NA` without callable
   bases). Relative depth is the window depth divided by the pool's median window depth;
   `depth_ratio_log2` is `log2(rel_depth_female / rel_depth_male)` (`NA` when undefined).
+  `sex_linkage_score` combines the sex signals into one signed score (see
+  [Sex-linkage score](#sex-linkage-score)).
 - `pool_specific_snps.tsv`: `contig pos n_alleles pool allele freq_female freq_male mapq_female mapq_male`.
 - `fst_sites.tsv`: `contig pos n_alleles fst mapq_female mapq_male` for sites with Fst ≥ `--min-fst`.
 
@@ -281,6 +283,27 @@ those of its own pool only.
   `--freq-hom` ± `--range-hom` in the other one (REF and each ALT allele are tested; `allele` in `pool_specific_snps.tsv` is the specific allele itself,
   so a multiallelic site can give a row per allele). Window columns
   `female_snps` / `male_snps` count such sites.
+
+### Sex-linkage score
+
+`sex_linkage_score` summarises independent signals of a sex-determining region in one number per
+window, as no single one is reliable alone (young regions can have little Fst, and coverage can
+disagree with differentiation). Four signals are each standardised over all windows of the run with a
+robust z-score, `(x - median) / (1.4826·MAD)`, so the sex-linked windows, a minority, hardly move the
+reference:
+
+- `fst`;
+- `|depth_ratio_log2|`, the depth difference between the pools;
+- the density of pool-specific SNPs, `(female_snps + male_snps) / n_callable_sites`;
+- `|pi_female - pi_male|`, the difference of nucleotide diversity.
+
+Negative z-scores count as 0, and the score is the mean of the signals defined in the window (`NA` when
+none is). It is a rank for finding candidate windows, not a p-value. The z-scores need many windows
+that are mostly autosomal, and a signal without spread (MAD 0) is left out.
+
+The **sign** gives the system: positive when the male pool carries the pool-specific SNPs (XY-like),
+negative when the female pool does (ZW-like). With equal counts, a lower male depth (`depth_ratio_log2`
+> 0) gives a positive score and a lower female depth a negative one; the score is positive otherwise.
 
 ### Window PCA: `pc1_female`, `pc1_male` and `pc1_var`
 

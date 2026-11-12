@@ -8,6 +8,7 @@ import pytest
 import pypsass.analysis
 from pypsass.analysis import (
     Params,
+    add_sex_linkage_score,
     check_same_contigs,
     run_analysis,
     site_stats,
@@ -913,6 +914,48 @@ def test_pca_in_windows_tsv(bams, pool_vcf, tmp_path):
     assert chr1.pc1_female**2 + chr1.pc1_male**2 == pytest.approx(1)
     assert 0.5 <= chr1.pc1_var <= 1
     assert win.set_index("contig").loc["chr2", ["pc1_female", "pc1_male", "pc1_var"]].isna().all()
+
+
+def test_sex_linkage_score():
+    rng = np.random.default_rng(1)
+    n = 60
+    w = pd.DataFrame(
+        {
+            "fst": rng.normal(0.05, 0.01, n),
+            "depth_ratio_log2": rng.normal(0, 0.05, n),
+            "female_snps": rng.integers(0, 3, n),
+            "male_snps": rng.integers(0, 3, n),
+            "n_callable_sites": np.full(n, 1000),
+            "pi_female": rng.normal(0.01, 0.001, n),
+            "pi_male": rng.normal(0.01, 0.001, n),
+        }
+    )
+    w.loc[10, ["fst", "depth_ratio_log2", "male_snps"]] = [0.6, 0.9, 40]  # XY-like
+    w.loc[20, ["fst", "depth_ratio_log2", "female_snps"]] = [0.6, -0.9, 40]  # ZW-like
+    score = add_sex_linkage_score(w)["sex_linkage_score"]
+    assert score[10] > 5 and score[20] < -5
+    assert score.drop([10, 20]).abs().max() < score[10] / 2
+    assert "sex_linkage_score" not in w  # the input is not changed
+
+
+def test_sex_linkage_score_undefined_and_unsigned():
+    w = pd.DataFrame(
+        {
+            "fst": [0.1, 0.12, 0.11, 0.9],
+            "depth_ratio_log2": [np.nan] * 4,
+            "female_snps": [0, 0, 0, 0],
+            "male_snps": [0, 0, 0, 0],
+            "n_callable_sites": [0, 10, 10, 10],
+            "pi_female": [np.nan] * 4,
+            "pi_male": [np.nan] * 4,
+        }
+    )
+    score = add_sex_linkage_score(w)["sex_linkage_score"]
+    assert score[3] > 0  # no sign information: positive
+    assert score[0] == 0 and score[3] > score[1]  # fst below the median counts as no signal
+    # a signal without spread (MAD 0) is left out, and nothing is left to score
+    flat = add_sex_linkage_score(w.assign(fst=0.1))
+    assert flat["sex_linkage_score"].isna().all()
 
 
 def make_chunk_bam(path):

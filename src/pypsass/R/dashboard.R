@@ -9,7 +9,7 @@
 # assets_dir, is inlined too. The output only appears once complete.
 
 COORDINATES = c("contig", "start", "end", "pos")
-DEFAULT_METRICS = c("fst", "pc1_female", "pc1_male", "female_snps", "male_snps", "depth_ratio_log2")
+DEFAULT_METRICS = c("fst", "pc1_female", "pc1_male", "female_snps", "male_snps", "depth_ratio_log2", "sex_linkage_score")
 SNP_METRICS = c("freq_female", "freq_male", "mapq_female", "mapq_male")
 FST_METRICS = c("fst", "mapq_female", "mapq_male")
 

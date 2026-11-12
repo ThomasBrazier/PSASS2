@@ -423,6 +423,46 @@ def add_relative_depth(windows: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def _robust_z(x: pd.Series) -> pd.Series:
+    """Distance from the median in robust standard deviations (1.4826 MAD); NaN without spread."""
+    med = x.median()
+    mad = (x - med).abs().median()
+    if not mad > 0:
+        return pd.Series(np.nan, index=x.index)
+    return (x - med) / (1.4826 * mad)
+
+
+def add_sex_linkage_score(windows: pd.DataFrame) -> pd.DataFrame:
+    """Add ``sex_linkage_score``: one signed score per window combining independent sex signals.
+
+    Four signals are each standardised against all windows with a robust z-score (median and MAD,
+    so the sex-linked windows, a minority, barely move the reference): Fst, the absolute depth
+    log2 ratio, the density of pool-specific SNPs per callable base, and the absolute difference of
+    the pools' nucleotide diversity. Negative z-scores carry no sex signal and count as 0. The
+    score is the mean over the signals defined for the window (NaN when none is).
+
+    The sign tells the system: positive when the male pool carries the pool-specific SNPs (XY-like),
+    negative when the female pool does (ZW-like). With equal counts the lower male depth decides
+    (``depth_ratio_log2`` > 0), and the score is unsigned otherwise.
+    """
+    out = windows.copy()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        density = (out["female_snps"] + out["male_snps"]) / out["n_callable_sites"]
+    signals = [
+        out["fst"],
+        out["depth_ratio_log2"].abs(),
+        density.replace([np.inf, -np.inf], np.nan),
+        (out["pi_female"] - out["pi_male"]).abs(),
+    ]
+    z = pd.concat([_robust_z(x).clip(lower=0) for x in signals], axis=1)
+    score = z.mean(axis=1, skipna=True)
+    snp_sign = np.sign(out["male_snps"] - out["female_snps"])
+    depth_sign = np.sign(out["depth_ratio_log2"]).fillna(0)
+    sign = snp_sign.where(snp_sign != 0, depth_sign)
+    out["sex_linkage_score"] = score * np.where(sign == 0, 1, sign)
+    return out
+
+
 @dataclass
 class Outputs:
     windows: Path
@@ -884,7 +924,9 @@ def run_analysis(
         )
     _report_duplicates(reads, bams)
 
-    windows = add_relative_depth(pd.concat([r.windows for r in results], ignore_index=True))
+    windows = add_sex_linkage_score(
+        add_relative_depth(pd.concat([r.windows for r in results], ignore_index=True))
+    )
     snps = _concat_or_empty([r.snps for r in results if r.snps is not None], SNP_COLUMNS)
     fst_sites = _concat_or_empty(
         [r.fst_sites for r in results if r.fst_sites is not None], FST_COLUMNS
