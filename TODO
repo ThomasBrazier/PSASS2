@@ -1,4 +1,6 @@
 [ ] List + summary statistics (number, %) of unmapped reads
+[x] Rescale y axis for coverage/depth
+[ ] --biallelic-snps
 [ ] Print number of variants/indels/filtered sites at startup + number of contigs analyzed (discarded)
 [x] Add a progress bar (i/n_contig_total + % of genome length processed)
 [x] Speed optimization/parallelization
@@ -15,6 +17,13 @@
 [x] Proportion sites > 2 alleles
 [x] Proportion multimapping reads
 [x] Plots. Alternate two tones for consecutive contigs
+[x] Dashboard. rescale Y axis with mouse
+[ ] Dashboard, add a gff track layer
+[ ] Dashboard. Une barre a deplacer pour aligner les tracks
+
+[ ] Model heterogeneity
+[ ] Identification of significant peaks
+
 
 [ ] pyPSASS loses about 20% of the VCF records, though, because freebayes merges nearby
   variants into complex records that pyPSASS drops.
@@ -42,7 +51,7 @@ pip uninstall -y pypsass                          # remove the GitHub copy
 pip install --no-deps -e /workspaces/pyPSASS      # link the env to your checkout
 
 pypsass \
-    --strict-biallelic \
+    --biallelic-snps \
     --vcf data/variant_calling/hap1.vcf.gz --female-sample female --male-sample male \
     --female-bam data/mapping/female.hap1.bam --male-bam data/mapping/male.hap1.bam \
     -o results-hap1/
@@ -53,3 +62,65 @@ pypsass     --vcf data/variant_calling/hap1.vcf.gz --female-sample female --male
 pypsass: error: 1 contig name(s) contain ':' ('h1tg000017l:20-644237'), which --region and VCF region queries cannot handle; rename them in the reference, BAM and VCF
 
 TODO Check in details the behaviour
+
+
+
+Plan: improving the power to detect a sex-determining region (SDR) in pyPSASS
+
+Context
+
+pyPSASS (a PSASS reimplementation) flags an SDR from sex-pool contrasts per window: fst, female_snps/male_snps (sex-specific SNPs), depth_ratio_log2, pc1_*, pi_*. Detection is weak when the Y/W is young (little divergence, FST near the background), pools are small or uneven, depth is low, or the reference lacks the sex-specific sequence. This plan collects what the literature suggests and maps it to concrete, ordered changes. It is a research summary, not a spec: the web searches returned abstracts and snippets, so formulas below are unverified against the papers and must be checked before implementing.
+
+What the literature says (sources at the end)
+
+1. Combine independent signals. Palmer et al.tosternum/channel catfish pool studies find SDRs
+   by contrasting coverage, SNP density/heterozygosity and sex-specific SNPs together; any one alone misses regions (a  willow study found coverage-difference regions with weak FST). Recommended depth > 20× per sex for
+   coverage/heterozygosity approaches.
+2. Better FST for pools. Hivert et al. 2018 give a method-of-moments pool-seq FST that is unbiased and uses each pool's
+   haploid size n_i; naive read-count FST is . pyPSASS uses a Hudson-like per-site ratio with
+   read depth as n (README: "read sampling is corrected but not the finite number of individuals").
+3. Naive tests are anti-conservative. Spitzershow chi-square/Fisher/CMH tests on pool counts
+   are over-dispersed (coverage variation, drift, pooling), giving far too many false positives and misleading rankings;
+   they propose over-dispersion-adjusted stata calibrated null would let us rank SNPs and give
+   windows a p-value instead of fixed --min-fst.
+4. Reference-free k-mer methods. Kpool and the guppy/Amaranthus work compare sex-specific k-mers and recover Y/W sequence
+   absent from the reference, which allele-frnthus: a 2 Mb male-specific region). Mapping tothe heterogametic-sex-free reference (female for XY) also helps (goldfish).
+5. Low-divergence systems. Young SDRs may be only a short non-recombining region (~65 kb in Armadillidium, found with pooled
+   F1 offspring). Smaller windows or SNP-count windows, and offspring/pedigree pools, increase power.
+6. Window-level structure. lostruct/WinPCA trmpare them; a PCA/MDS across windows can find
+   regions with a distinct sex structure. Already started with pc1_*.
+
+Proposed improvements (in priority order)
+
+1. Per-SNP and per-window significance instead of fixed thresholds. Add a test of male vs female allele counts per site (Fisher exact first, flagged as anti-conservative per Spitzer), with an empirical genome-wide null: standardise per-site statistics against the autosome-wide distran FDR/permutation-calibrated window score. Files: analysis.py (site_stats, window_frame), cli.py (new --test option), README.
+2. Pool-size-aware FST (Hivert et al.). New --pool-size-female/--pool-size-male (individuals; haploid n = 2×) and an alternative window fst_pool column next toestimator in File S1 first. Files: analysis.py,
+   cli.py.                                                                                                            One combined sex-linkage score per window. Z-score fst, depth_ratio_log2 (deviation from the median), sex-specific SNP   density (female_snps/male_snps per n_callable_sites) and pi difference against the genome-wide window distribution; sum
+   or take the max, with a signed XY/ZW labelxist, so it is cheap and testable. Files:analysis.py (post-processing like add_relative_depth), R/figures.R, R/dashboard.R.
+4. Use SNP-count windows and smaller --window (e.g. a second pass with ≤ 10 kb windows aroundpeaks); document in README. Files: README, optional --window-by-snps.
+5. Fixed-difference ("diagnostic") SNP countsg error and pool-sample noise: replace hard--freq-hom 1.0 ± 0.05 by a binomial/beta test of "fixed" given depth, so low-depth sites stop failing the filter. Files: analysis.py (site_stats near() calls).
+6. Out of scope / later: k-mer (Kpool-style)  offspring-pool designs, gVCF/all-bases input
+   (already decided against).
+
+Open questions for the user
+
+- Which of 1–5 to implement first (suggest 3 then 1, as they need no new inputs).
+- Do pool sizes (number of individuals) existecides item 2?
+- XY only, ZW only, or both for the signed label in item 3?
+
+Verification (when implemented)
+
+Simulate pools with scripts/make_test_data.py (extend it with young-SDR cases: low divergence, small SDR, uneven depth), and
+compare detection rate/false-positive rate with and without each change; unit tests in tests/test_pypsass.py for each new
+column.
+
+Sources
+
+- Palmer et al. 2019, How to identify sex chromosomes and their turnover: https://eprints.whiterose.ac.uk/id/eprint/151232/8
+  /Molecular%20Ecology%20-%202019%20-%20Palmer%20-%20How%20to%20identify%20sex%20chromosomes%20and%20their%20turnover.pdf
+- Hivert et al. 2018, Measuring genetic diffe: https://pmc.ncbi.nlm.nih.gov/articles/PMC6116966
+- Spitzer, Pelizzola, Futschik 2020, adapting chi-square/CMH to over-dispersion: https://ar5iv.arxiv.org/html/1902.08127
+- Glyptosternum maculatum pool-seq + PSASS: https://pmc.ncbi.nlm.nih.gov/articles/PMC13594754
+- Channel catfish SDR: https://repository.lib
+- Kpool (k-mer pools): https://github.com/SexGenomicsToolkit/kpool
+- WinPCA: https://www.ncbi.nlm.nih.gov/pmc/ar
+- SexFindR: https://www.biorxiv.org/content/10.1101/2022.02.21.481346v1.full

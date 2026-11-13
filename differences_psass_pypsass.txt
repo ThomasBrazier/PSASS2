@@ -99,7 +99,7 @@ I compared pyPSASS with the PSASS C++ source at commit fcbb48d (15 Jan 2021, the
 
   10. Features only one tool has.
   - PSASS only: gene metrics from a GFF (--gff-file), PoPoolation2 sync input, --group-snps.
-  - pyPSASS only: π and heterozygosity per pool, MAPQ, pc1_female, pc1_male and pc1_var, --mask, --region, --strict-biallelic, the QC report,
+  - pyPSASS only: π and heterozygosity per pool, MAPQ, pc1_female, pc1_male and pc1_var, --mask, --region, --biallelic-snps, the QC report,
     R figures and the dashboard.
 
   Methods
@@ -126,7 +126,7 @@ I compared pyPSASS with the PSASS C++ source at commit fcbb48d (15 Jan 2021, the
   ├──────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────┼────────────────────────┤
   │ Indels           │ Ignored                                 │ Records dropped                             │ Similar                │
   ├──────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────┼────────────────────────┤
-  │ Multiallelic     │ Excluded from window FST                │ Kept (--strict-biallelic to drop)           │ —                      │
+  │ Multiallelic     │ Excluded from window FST                │ Kept (--biallelic-snps to drop)           │ —                      │
   │ sites            │                                         │                                             │                        │
   ├──────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────┼────────────────────────┤
   │ Per-site FST     │ PoPoolation2 (πT−πW)/πT; πW uncorrected │ Hudson 1 − Hw/Hb, depth-filtered            │ Different estimator    │

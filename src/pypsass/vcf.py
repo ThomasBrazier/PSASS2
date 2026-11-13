@@ -59,13 +59,13 @@ def read_vcf_counts(
     female_sample: str,
     male_sample: str,
     region: tuple[str, int, int] | None = None,
-    strict_biallelic: bool = False,
+    biallelic_snps: bool = False,
 ) -> Iterator[ContigCounts]:
     """Yield per-contig counts built from the AD field of the two pool samples.
 
     ``region`` is ``(contig, lo, hi)``, 0-based half-open. Only SNP records are kept: a record
     with any other allele (indel, MNP, ``*``, symbolic) is dropped entirely, even if it also has
-    SNP alleles. With ``strict_biallelic`` only sites with exactly one ALT allele are kept.
+    SNP alleles. With ``biallelic_snps`` only sites with exactly one ALT allele are kept.
     """
     if not vcf.exists():
         raise InputError(f"file not found: {vcf}")
@@ -126,10 +126,10 @@ def read_vcf_counts(
     snp &= (pd.DataFrame(alt).isin(BASES).to_numpy() | ~present).all(axis=1)
     if not snp.all():
         log.info("%d non-SNP record(s) dropped (indels and other variants)", (~snp).sum())
-    if strict_biallelic:
+    if biallelic_snps:
         multi = snp & (n_alt != 1)
         if multi.any():
-            log.info("%d multiallelic SNP site(s) dropped by --strict-biallelic", multi.sum())
+            log.info("%d multiallelic SNP site(s) dropped by --biallelic-snps", multi.sum())
         snp &= n_alt == 1
     if not snp.any():
         return

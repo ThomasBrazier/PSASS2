@@ -588,14 +588,14 @@ def _read_site_tables(
     female_sample: str,
     male_sample: str,
     region: tuple[str, int, int] | None,
-    strict_biallelic: bool,
+    biallelic_snps: bool,
     lengths: dict[str, int],
     bed: BedMask | None,
 ) -> dict[str, ContigCounts]:
     """Allele counts of the VCF sites to analyse, by contig, outside the mask."""
     tables = {
         t.contig: t
-        for t in read_vcf_counts(vcf, female_sample, male_sample, region, strict_biallelic)
+        for t in read_vcf_counts(vcf, female_sample, male_sample, region, biallelic_snps)
     }
     unknown = set(tables) - set(lengths)
     if unknown:  # only reachable when the VCF header declares no contigs
@@ -886,7 +886,7 @@ def run_analysis(
     params: Params,
     region: str | None = None,
     plot: bool = True,
-    strict_biallelic: bool = False,
+    biallelic_snps: bool = False,
     mask: Path | None = None,
     threads: int = 1,
     progress: bool = True,
@@ -909,7 +909,7 @@ def run_analysis(
     bounds = _analysis_bounds(lengths, region)
     vcf_region = next((c, lo, hi) for c, (lo, hi) in bounds.items()) if region else None
     tables = _read_site_tables(
-        vcf, female_sample, male_sample, vcf_region, strict_biallelic, lengths, bed
+        vcf, female_sample, male_sample, vcf_region, biallelic_snps, lengths, bed
     )
 
     tasks = _chunk_tasks(bounds, tables, (female_bam, male_bam), bed, params)

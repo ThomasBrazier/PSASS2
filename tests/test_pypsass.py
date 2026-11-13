@@ -377,19 +377,19 @@ def test_run_rejects_headerless_vcf_with_unknown_contig(bams, tmp_path):
         run_analysis(vcf, "F", "M", *bams, tmp_path / "o", SMALL, plot=False)
 
 
-def test_strict_biallelic_vcf(pool_vcf):
+def test_biallelic_snps_vcf(pool_vcf):
     default = next(t for t in read_vcf_counts(pool_vcf, "F", "M") if t.contig == "chr1")
     assert default.pos.tolist() == [5, 8, 12, 20, 30]
     strict = next(
-        t for t in read_vcf_counts(pool_vcf, "F", "M", strict_biallelic=True) if t.contig == "chr1"
+        t for t in read_vcf_counts(pool_vcf, "F", "M", biallelic_snps=True) if t.contig == "chr1"
     )
     assert strict.pos.tolist() == [5, 8, 12, 20]
     assert strict.female.shape[1] == 2
 
 
-def test_strict_biallelic_run(bams, pool_vcf, tmp_path):
+def test_biallelic_snps_run(bams, pool_vcf, tmp_path):
     out = run_analysis(
-        pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, plot=False, strict_biallelic=True
+        pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL, plot=False, biallelic_snps=True
     )
     snps = pd.read_csv(out.snps, sep="\t")
     assert snps["pos"].tolist() == [5, 8]
@@ -399,14 +399,14 @@ def test_strict_biallelic_run(bams, pool_vcf, tmp_path):
     assert win.loc["chr1", "female_snps"] == 1
 
 
-def test_cli_strict_biallelic(bams, pool_vcf, tmp_path):
+def test_cli_biallelic_snps(bams, pool_vcf, tmp_path):
     out = tmp_path / "res"
     rc = main(
         [
             "--vcf", str(pool_vcf), "--female-sample", "F", "--male-sample", "M",
             "--female-bam", str(bams[0]), "--male-bam", str(bams[1]), "-o", str(out),
             "--window-size", "50", "--output-resolution", "50", "--no-plot",
-            "--strict-biallelic",
+            "--biallelic-snps",
         ]
     )  # fmt: skip
     assert rc == 0
@@ -585,11 +585,11 @@ def test_run_analysis_mask_with_region(bams, pool_vcf, tmp_path):
     assert not any(line.startswith("chr2") for line in lines)
 
 
-def test_run_analysis_mask_with_strict_biallelic(bams, pool_vcf, tmp_path):
+def test_run_analysis_mask_with_biallelic_snps(bams, pool_vcf, tmp_path):
     bed = write_bed(tmp_path, "chr1\t7\t8\n")  # removes pos 8
     out = run_analysis(
         pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL,
-        plot=False, strict_biallelic=True, mask=bed,
+        plot=False, biallelic_snps=True, mask=bed,
     )  # fmt: skip
     assert pd.read_csv(out.snps, sep="\t")["pos"].tolist() == [5]
     assert pd.read_csv(out.fst_sites, sep="\t")["pos"].tolist() == [5, 3]
@@ -899,7 +899,7 @@ def test_pca_ignores_masked_and_dropped_sites(bams, tmp_path):
     assert pca(full) != pytest.approx(expected)
     assert pca(full, mask=write_bed(tmp_path, "chr1\t20\t40\n")) == pytest.approx(expected)
     biallelic = pca_vcf(tmp_path / "biallelic.vcf", kept + extra[:1])
-    assert pca(full, strict_biallelic=True) == pytest.approx(pca(biallelic))
+    assert pca(full, biallelic_snps=True) == pytest.approx(pca(biallelic))
 
 
 def test_pca_in_windows_tsv(bams, pool_vcf, tmp_path):

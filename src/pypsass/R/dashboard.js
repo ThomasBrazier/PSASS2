@@ -32,7 +32,11 @@
     contigs: new Set(data.contigs.name.map((_, i) => i)),
     metrics: new Set(data.default_metrics.map((m) => "windows:" + m)),
     range: null, // x range, in plot coordinates; null for the selected contigs in full
+    yRanges: new Map(), // y range set with the mouse, by panel ("table:metric")
   };
+  const DEPTH_RANGE = [0, 6]; // default y range of the relative depth
+  const defaultYRange = (metric) => (/^rel_depth_/.test(metric) ? DEPTH_RANGE : null);
+  let panelIds = []; // panel of each y axis, in order
 
   // Rows of each table by contig, so that a selection costs its own size only.
   for (const { key } of TABLES) {
@@ -226,13 +230,16 @@
     };
     const gap = 0.12 / metrics.length;
     const seenPools = new Set();
+    panelIds = metrics.map((panel) => panel.key + ":" + panel.metric);
     metrics.forEach((panel, rank) => {
+      const yRange = state.yRanges.get(panelIds[rank]) || defaultYRange(panel.metric);
       const suffix = rank === 0 ? "" : String(rank + 1);
       const top = 1 - rank / metrics.length;
       layout["yaxis" + suffix] = {
         domain: [Math.max(top - 1 / metrics.length + gap, 0), top],
         title: { text: plotlyText(panel.title), font: { size: 11 } },
-        fixedrange: true, // a drag selects a region along the genome
+        fixedrange: true, // a drag selects a region along the genome; y is rescaled on its labels
+        ...(yRange ? { range: yRange.slice(), autorange: false } : { autorange: true }),
         gridcolor: "#E3E3E3",
         zeroline: false,
         showline: true,
@@ -293,6 +300,70 @@
   function resetRegion() {
     state.range = null;
     render();
+  }
+
+  // --- y axes: wheel or drag on the labels of a panel rescales it, a double click resets it ---
+
+  const Y_ZOOM = 1.15; // per wheel notch
+  let yDrag = null;
+
+  // The y axis under the mouse, if the mouse is on its labels.
+  function yAxisAt(event) {
+    const full = plot._fullLayout;
+    if (!full) return null;
+    const box = plot.getBoundingClientRect();
+    const x = event.clientX - box.left;
+    const y = event.clientY - box.top;
+    for (let n = 0; n < panelIds.length; n++) {
+      const axis = full["yaxis" + (n === 0 ? "" : n + 1)];
+      if (!axis) continue;
+      if (x < 0 || x > full.margin.l || y < axis._offset || y > axis._offset + axis._length) continue;
+      return { n, axis, y };
+    }
+    return null;
+  }
+
+  function setYRange(hit, range) {
+    state.yRanges.set(panelIds[hit.n], range);
+    Plotly.relayout(plot, {
+      ["yaxis" + (hit.n === 0 ? "" : hit.n + 1) + ".range"]: range,
+      ["yaxis" + (hit.n === 0 ? "" : hit.n + 1) + ".autorange"]: false,
+    });
+  }
+
+  function onYWheel(event) {
+    const hit = yAxisAt(event);
+    if (!hit) return;
+    event.preventDefault();
+    const [lo, hi] = hit.axis.range;
+    const at = hi - ((hit.y - hit.axis._offset) / hit.axis._length) * (hi - lo);
+    const factor = event.deltaY > 0 ? Y_ZOOM : 1 / Y_ZOOM;
+    setYRange(hit, [at + (lo - at) * factor, at + (hi - at) * factor]);
+  }
+
+  function onYDown(event) {
+    const hit = yAxisAt(event);
+    if (!hit || event.button !== 0) return;
+    event.preventDefault();
+    yDrag = { hit, y: event.clientY, range: hit.axis.range.slice() };
+  }
+
+  function onYMove(event) {
+    if (!yDrag) return;
+    const { hit, range } = yDrag;
+    const shift = ((event.clientY - yDrag.y) / hit.axis._length) * (range[1] - range[0]);
+    setYRange(hit, [range[0] + shift, range[1] + shift]);
+  }
+
+  function onYDoubleClick(event) {
+    const hit = yAxisAt(event);
+    if (!hit) return;
+    state.yRanges.delete(panelIds[hit.n]);
+    render();
+  }
+
+  function onYHover(event) {
+    plot.style.cursor = !yDrag && !yAxisAt(event) ? "" : "ns-resize";
   }
 
   function onRelayout(event) {
@@ -574,14 +645,19 @@
   function buildIgvPanel() {
     if (!data.igv) return;
     window.pypsassIgv = () => igvState.browser; // for the browser tests and the developer console
-    element("igv-files").addEventListener("change", (event) => {
-      igvState.run = null;
-      igvState.files = [...event.target.files];
-      const dataFiles = igvState.files.filter((f) => !isIndex(f.name) && (isBam(f.name) || isVcf(f.name)));
-      igvState.roles = guessRoles(dataFiles);
-      buildAssignments();
-      buildIgv();
-    });
+    // Each button keeps its own files, so the BAMs and the VCF can be opened in two steps.
+    const picked = { bam: [], vcf: [] };
+    for (const kind of ["bam", "vcf"]) {
+      element(`igv-${kind}-files`).addEventListener("change", (event) => {
+        igvState.run = null;
+        picked[kind] = [...event.target.files];
+        igvState.files = [...picked.bam, ...picked.vcf];
+        const dataFiles = igvState.files.filter((f) => !isIndex(f.name) && (isBam(f.name) || isVcf(f.name)));
+        igvState.roles = guessRoles(dataFiles);
+        buildAssignments();
+        buildIgv();
+      });
+    }
     igvStatus("Open the female and male BAM files with their indexes, and the VCF with its index.");
     if (location.protocol === "http:" || location.protocol === "https:") findRunFiles();
   }
@@ -619,7 +695,52 @@
 
   // --- controls ---
 
-  function checkboxRow(labelText, checked, onChange) {
+  // One sentence per column, shown when the mouse is over a metric.
+  const METRIC_HELP = {
+    windows: {
+      n_sites_used: "VCF SNP sites used in the window (after the mask and --biallelic-snps).",
+      n_sites_dropped: "VCF SNP sites of the window left out (masked, or multiallelic with --biallelic-snps).",
+      n_callable_sites: "Unmasked bases of the window.",
+      fst: "Window Fst between the pools, from the allele counts of its used sites.",
+      pc1_female: "Loading of the female pool on the first PCA axis of the window's SNPs.",
+      pc1_male: "Loading of the male pool on the first PCA axis of the window's SNPs.",
+      pc1_var: "Share of the window's SNP variance on the first PCA axis.",
+      avg_het_female: "Female pool unbiased heterozygosity summed over used sites, per callable base.",
+      avg_het_male: "Male pool unbiased heterozygosity summed over used sites, per callable base.",
+      pi_female: "Female pool nucleotide diversity per callable base.",
+      pi_male: "Male pool nucleotide diversity per callable base.",
+      female_snps: "Sites with an allele at the heterozygous frequency in the female pool and the homozygous one in the male pool.",
+      male_snps: "Sites with an allele at the heterozygous frequency in the male pool and the homozygous one in the female pool.",
+      depth_female: "Female pool read depth over the window.",
+      depth_male: "Male pool read depth over the window.",
+      avg_mapq_female: "Mean mapping quality of the female pool's read bases in the window.",
+      avg_mapq_male: "Mean mapping quality of the male pool's read bases in the window.",
+      prop_multiallelic_sites: "Used sites with more than 2 alleles, divided by the callable bases.",
+      prop_multimap_female: "Share of the female pool's read bases from multimapping reads.",
+      prop_multimap_male: "Share of the male pool's read bases from multimapping reads.",
+      rel_depth_female: "Female window depth divided by the pool's median window depth.",
+      rel_depth_male: "Male window depth divided by the pool's median window depth.",
+      depth_ratio_log2: "log2(female relative depth / male relative depth).",
+      sex_linkage_score: "Mean robust z-score of Fst, |depth log2 ratio|, specific-SNP density and |pi difference|; positive when the male pool carries the specific SNPs (XY-like), negative for female (ZW-like).",
+    },
+    snps: {
+      n_alleles: "Alleles of the site (REF plus ALT).",
+      pool: "Pool the allele is specific to.",
+      allele: "The pool-specific allele.",
+      freq_female: "Frequency of the allele in the female pool.",
+      freq_male: "Frequency of the allele in the male pool.",
+      mapq_female: "Mean mapping quality of the female pool's reads at the site.",
+      mapq_male: "Mean mapping quality of the male pool's reads at the site.",
+    },
+    fst_sites: {
+      n_alleles: "Alleles of the site (REF plus ALT).",
+      fst: "Fst between the pools at the site, from its allele counts.",
+      mapq_female: "Mean mapping quality of the female pool's reads at the site.",
+      mapq_male: "Mean mapping quality of the male pool's reads at the site.",
+    },
+  };
+
+  function checkboxRow(labelText, checked, onChange, help) {
     const row = document.createElement("div");
     row.className = "row";
     const label = document.createElement("label");
@@ -629,6 +750,7 @@
     box.addEventListener("change", () => onChange(box.checked));
     const text = document.createElement("span");
     text.textContent = labelText;
+    if (help) label.title = help;
     label.append(box, text);
     row.append(label);
     return { row, box };
@@ -706,7 +828,7 @@
           if (checked) state.metrics.add(id);
           else state.metrics.delete(id);
           render();
-        });
+        }, METRIC_HELP[key] && METRIC_HELP[key][metric]);
         list.append(row);
       }
     }
@@ -740,5 +862,11 @@
   Plotly.newPlot(plot, [], {});
   plot.on("plotly_relayout", onRelayout);
   plot.on("plotly_doubleclick", resetRegion);
+  plot.addEventListener("wheel", onYWheel, { passive: false });
+  plot.addEventListener("mousedown", onYDown);
+  plot.addEventListener("dblclick", onYDoubleClick);
+  plot.addEventListener("mousemove", onYHover);
+  window.addEventListener("mousemove", onYMove);
+  window.addEventListener("mouseup", () => (yDrag = null));
   render();
 })();

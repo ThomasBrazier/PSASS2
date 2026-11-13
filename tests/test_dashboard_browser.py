@@ -415,7 +415,12 @@ def igv_page(browser, igv_run):
 
 
 def open_files(page: Page, files: list[Path], status: str) -> str:
-    page.page.set_input_files("#igv-files", [str(f) for f in files])
+    vcfs = [str(f) for f in files if ".vcf" in f.name]
+    bams = [str(f) for f in files if ".vcf" not in f.name]
+    if bams:
+        page.page.set_input_files("#igv-bam-files", bams)
+    if vcfs:
+        page.page.set_input_files("#igv-vcf-files", vcfs)
     page.page.wait_for_function(
         f"document.getElementById('igv-status').textContent.includes({status!r})"
     )
@@ -553,3 +558,54 @@ def test_igv_run_button_is_hidden_from_disk(igv_page):
     # opened from disk, the page cannot read the run's files: only the file picker is offered
     assert igv_page.page.locator("#igv-run-files").is_hidden()
     assert "Open the female and male BAM files" in igv_page.page.inner_text("#igv-status")
+
+
+def y_axis_box(page, n: int = 0) -> dict:
+    return page.plot(
+        f"(() => {{ const a = g._fullLayout['yaxis{'' if n == 0 else n + 1}']; const b = g.getBoundingClientRect();"
+        " return {x: b.left + 20, y: b.top + a._offset + a._length / 2}; })()"
+    )
+
+
+def test_relative_depth_defaults_to_0_6(page):
+    page.metric("windows", "rel_depth_female").check()
+    page.settle()
+    ranges = page.plot(
+        "Object.keys(g.layout).filter(k => k.startsWith('yaxis')).map(k =>"
+        " [g.layout[k].title.text, g.layout[k].autorange, g.layout[k].range])"
+    )
+    depth = [r for r in ranges if "rel_depth_female" in r[0]]
+    assert depth and depth[0][2] == [0, 6]
+    assert all(r[1] for r in ranges if "rel_depth" not in r[0])
+
+
+def test_y_axis_wheel_drag_and_reset(page):
+    before = page.plot("g._fullLayout.yaxis.range.slice()")
+    where = y_axis_box(page)
+    page.page.mouse.move(where["x"], where["y"])
+    page.page.mouse.wheel(0, 100)
+    page.settle()
+    after = page.plot("g._fullLayout.yaxis.range.slice()")
+    assert after[1] - after[0] > before[1] - before[0]
+    page.metric("windows", "pi_male").check()
+    page.settle()
+    assert page.plot("g._fullLayout.yaxis.range.slice()") == pytest.approx(after)
+    page.page.mouse.move(where["x"], where["y"])
+    page.page.mouse.down()
+    page.page.mouse.move(where["x"], where["y"] + 30, steps=4)
+    page.page.mouse.up()
+    page.settle()
+    panned = page.plot("g._fullLayout.yaxis.range.slice()")
+    assert panned[0] != pytest.approx(after[0])
+    assert panned[1] - panned[0] == pytest.approx(after[1] - after[0])
+    page.page.mouse.dblclick(where["x"], where["y"])
+    page.settle()
+    assert page.plot("g._fullLayout.yaxis.range.slice()") == pytest.approx(before)
+
+
+def test_every_metric_has_a_description(page):
+    titles = page.page.evaluate(
+        "[...document.querySelectorAll('#metric-list .row label')].map(l => [l.textContent, l.title])"
+    )
+    assert titles
+    assert [name for name, title in titles if not title] == []

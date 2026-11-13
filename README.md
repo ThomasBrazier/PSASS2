@@ -55,7 +55,7 @@ without `##contig` lines is checked on its sites instead.
 Inputs: a VCF with an `AD` field containing both pool samples (found by name, `--female-sample` and
 `--male-sample`, whatever the order of the VCF's sample columns), and one coordinate-sorted, indexed BAM
 per pool (same reference as the VCF). Only SNPs are used: a record with any other allele (indel, MNP, `*`, symbolic) is dropped entirely, even if it also has SNP alleles. By default multiallelic sites are analysed allele by
-allele (REF and every comma-separated ALT keep their own `AD` count); with `--strict-biallelic` only sites
+allele (REF and every comma-separated ALT keep their own `AD` count); with `--biallelic-snps` only sites
 whose ALT field holds exactly one allele are kept (judged on the VCF, not on which alleles have reads).
 
 | Option | Default | Meaning |
@@ -63,7 +63,7 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 | `-o`, `--output-dir` | `pypsass_out` | output directory |
 | `--region` | whole genome | restrict to `chr` or `chr:start-end` (1-based); `{chr}:start-end` if the name holds `:` |
 | `--mask` | none | BED file (0-based, half-open) of regions excluded from the whole analysis |
-| `--strict-biallelic` | off | keep only SNPs with exactly one ALT allele; multiallelic sites are dropped |
+| `--biallelic-snps` | off | keep only SNPs with exactly one ALT allele; multiallelic sites are dropped |
 | `--min-depth` | 10 | minimum depth in **both** pools for a site to be used (at least 2) |
 | `--window-size` | 100000 | window size (bp) |
 | `--output-resolution` | 10000 | distance between window starts (bp); must not exceed `--window-size` |
@@ -171,7 +171,8 @@ needs a running R server.
 - **Many contigs:** above 200 selected contigs, they are no longer shaded alternately, to keep the page
   responsive.
 - **Metrics:** tick the columns of `windows.tsv`, `pool_specific_snps.tsv` and `fst_sites.tsv` to show,
-  with one panel each. Missing values are gaps.
+  with one panel each. Missing values are gaps. Hover a metric for a short description of how it is
+  calculated.
 - **Reads (IGV):** under the plots, an embedded [igv.js](https://github.com/igvteam/igv.js) viewer shows
   the reads of the two pools' BAM files, and the VCF. The dashboard holds no reads, and the BAMs stay where
   they are. There are two ways to load them:
@@ -235,7 +236,7 @@ only SNP records are read, and invariant bases come from the BAM depth.
 - **`n_sites_used`**: the window's VCF SNP sites that enter the statistics. A site is used when it
   lies outside the `--mask` regions, has `AD` depth ≥ `--min-depth` in **both** pools, and the pools
   are not fixed for the same allele.
-- **`n_sites_dropped`**: the window's VCF SNP sites (after `--mask` and `--strict-biallelic`, which
+- **`n_sites_dropped`**: the window's VCF SNP sites (after `--mask` and `--biallelic-snps`, which
   remove sites earlier) that are not used: below `--min-depth` in at least one pool, or fixed for the
   same allele in both. So `n_sites_used + n_sites_dropped` is the number of SNP sites read in the
   window. Records dropped as non-SNPs are not counted (they are logged at the start).
@@ -261,7 +262,7 @@ those of its own pool only.
   VCF SNP sites on those bases with `AD` depth ≥ `--min-depth` in that pool (the other pool's depth
   does not matter). Callable bases without a site count as invariant, so the VCF must contain all
   the variable sites: SNPs filtered out upstream, records dropped as non-SNPs, or multiallelic sites dropped by
-  `--strict-biallelic`, lower π. `n` is the read depth, so read sampling is corrected but not the
+  `--biallelic-snps`, lower π. `n` is the read depth, so read sampling is corrected but not the
   finite number of individuals in the pool.
 - `--mask` removes masked bases from all statistics. Masked VCF sites are dropped from every output
   table and window statistic. Masked bases are left out of window and contig mean depth and of the π

@@ -75,7 +75,7 @@ def build_parser() -> argparse.ArgumentParser:
         "thread to decompress the BAM files (default: %(default)s)",
     )
     a.add_argument(
-        "--strict-biallelic",
+        "--biallelic-snps",
         action="store_true",
         help="keep only SNPs with exactly one ALT allele (drop multiallelic sites)",
     )
@@ -117,7 +117,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             params,
             region=args.region,
             plot=not args.no_plot,
-            strict_biallelic=args.strict_biallelic,
+            biallelic_snps=args.biallelic_snps,
             mask=args.mask,
             threads=args.threads,
             progress=not args.no_progress,
