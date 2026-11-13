@@ -48,7 +48,7 @@ class Params:
     range_hom: float | tuple[float, float] = 0.05
     min_fst: float = 0.1
     min_map_quality: int = 0
-    figure_contigs: int = 10
+    figure_contigs: int = 20
 
     def __post_init__(self) -> None:
         if self.min_depth < 2:

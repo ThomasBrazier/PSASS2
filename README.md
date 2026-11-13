@@ -71,7 +71,7 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 | `--freq-hom`, `--range-hom` | 1, 0.05 | frequency (± range) of that allele in the other pool; `--range-hom MIN,MAX` works the same way |
 | `--min-fst` | 0.1 | minimum per-site Fst written to `fst_sites.tsv` |
 | `--min-map-quality` | 0 | minimum mapping quality of the reads used for depth and MAPQ |
-| `--figure-contigs` | 10 | number of contigs with their own figure (0 for none) |
+| `--figure-contigs` | 20 | number of contigs with their own figure (0 for none) |
 | `--no-plot` | | skip the figures and dashboard (no R needed) |
 | `-t`, `--threads` | 1 | processes analysing chunks of the contigs in parallel (see below) |
 | `--no-progress` | | do not show the progress of the analysis |
