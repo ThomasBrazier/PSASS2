@@ -609,3 +609,22 @@ def test_every_metric_has_a_description(page):
     )
     assert titles
     assert [name for name, title in titles if not title] == []
+
+
+def test_alignment_bar_is_moved_with_the_mouse(page):
+    bar = page.page.locator("#align-bar")
+    assert not bar.is_visible()
+    page.page.check("#bar-show")
+    assert bar.is_visible()
+    box = bar.bounding_box()
+    page.page.mouse.move(box["x"] + 5, box["y"] + 100)
+    page.page.mouse.down()
+    page.page.mouse.move(box["x"] + 105, box["y"] + 100, steps=4)
+    page.page.mouse.up()
+    moved = bar.bounding_box()
+    assert moved["x"] == pytest.approx(box["x"] + 100, abs=2)
+    page.page.dblclick("#align-bar", position={"x": 5, "y": 100})
+    assert bar.bounding_box()["x"] == pytest.approx(box["x"], abs=2)
+    page.metric("windows", "pi_male").check()  # the bar stays through a redraw
+    page.settle()
+    assert bar.is_visible()

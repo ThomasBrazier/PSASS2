@@ -16,6 +16,17 @@ from .view import DEFAULT_PORT, serve
 D = Params()
 
 
+def frequency_range(text: str) -> float | tuple[float, float]:
+    """``W`` (a width around --freq-het/--freq-hom) or ``MIN,MAX`` (the frequencies themselves)."""
+    try:
+        values = tuple(float(v) for v in text.split(","))
+    except ValueError:
+        values = ()
+    if len(values) not in (1, 2):
+        raise argparse.ArgumentTypeError(f"expected a number or MIN,MAX, got {text!r}")
+    return values[0] if len(values) == 1 else values
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="pypsass",
@@ -83,9 +94,9 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--window-size", type=int, default=D.window_size)
     a.add_argument("--output-resolution", type=int, default=D.output_resolution)
     a.add_argument("--freq-het", type=float, default=D.freq_het)
-    a.add_argument("--range-het", type=float, default=D.range_het)
+    a.add_argument("--range-het", type=frequency_range, default=D.range_het)
     a.add_argument("--freq-hom", type=float, default=D.freq_hom)
-    a.add_argument("--range-hom", type=float, default=D.range_hom)
+    a.add_argument("--range-hom", type=frequency_range, default=D.range_hom)
     a.add_argument("--min-fst", type=float, default=D.min_fst)
     a.add_argument("--min-map-quality", type=int, default=D.min_map_quality)
     return p

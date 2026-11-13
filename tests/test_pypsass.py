@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import argparse
 import numpy as np
 import pandas as pd
 import pysam
@@ -23,7 +24,7 @@ from pypsass.bam import (
     read_mapq,
     scan_bam,
 )
-from pypsass.cli import main
+from pypsass.cli import build_parser, frequency_range, main
 from pypsass.counts import InputError
 from pypsass.mask import BedMask
 from pypsass.progress import Progress
@@ -107,8 +108,11 @@ def test_run_does_not_depend_on_the_vcf_sample_order(bams, pool_vcf, tmp_path):
     swapped = swap_sample_columns(pool_vcf, tmp_path / "swapped.vcf")
     ref = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "ref", SMALL, plot=False)
     out = run_analysis(swapped, "F", "M", *bams, tmp_path / "out", SMALL, plot=False)
-    for name in ("windows", "snps", "fst_sites"):
+    for name in ("snps", "fst_sites"):
         assert getattr(out, name).read_text() == getattr(ref, name).read_text()
+    columns = ["n_indels", "prop_indels", "prop_multiallelic_sites"]  # these describe the VCF
+    kept = lambda path: pd.read_csv(path, sep="\t").drop(columns=columns)  # noqa: E731
+    pd.testing.assert_frame_equal(kept(out.windows), kept(ref.windows))
 
 
 def test_vcf_unknown_sample(vcf):
@@ -305,6 +309,8 @@ def test_no_snps_still_gives_windows(bams, pool_vcf, tmp_path, caplog):
         {"window_size": 100, "output_resolution": 200},
         {"freq_het": 1.5},
         {"range_hom": -0.1},
+        {"range_het": (0.6, 0.4)},
+        {"range_het": (0.4, 1.2)},
         {"min_map_quality": -1},
     ],
 )
@@ -397,6 +403,28 @@ def test_biallelic_snps_run(bams, pool_vcf, tmp_path):
     assert pd.read_csv(out.fst_sites, sep="\t")["pos"].tolist() == [5, 8, 3]
     win = pd.read_csv(out.windows, sep="\t").set_index("contig")
     assert win.loc["chr1", "female_snps"] == 1
+
+
+def test_range_as_min_max(pool_vcf):
+    t = next(t for t in read_vcf_counts(pool_vcf, "F", "M") if t.contig == "chr1")
+    default = site_stats(t, Params())
+    pair = site_stats(t, Params(range_het=(0.35, 0.65), range_hom=(0.95, 1.0)))
+    assert pair.female_specific.tolist() == default.female_specific.tolist()
+    assert pair.male_specific.tolist() == default.male_specific.tolist()
+    away = site_stats(t, Params(range_het=(0.6, 0.9)))  # the 0.5 alleles are outside
+    assert not away.female_specific.any() and not away.male_specific.any()
+
+
+def test_cli_range_parsing():
+    parser = build_parser()
+    args = parser.parse_args(
+        ["--vcf", "v", "--female-sample", "F", "--male-sample", "M", "--female-bam", "f",
+         "--male-bam", "m", "-o", "o", "--range-het", "0.3,0.7", "--range-hom", "0.1"]
+    )  # fmt: skip
+    assert args.range_het == (0.3, 0.7) and args.range_hom == 0.1
+    for bad in ("0.1,0.2,0.3", "a", "0.1,"):
+        with pytest.raises(argparse.ArgumentTypeError):
+            frequency_range(bad)
 
 
 def test_cli_biallelic_snps(bams, pool_vcf, tmp_path):
@@ -663,7 +691,9 @@ def test_non_snp_records_are_dropped(tmp_path, ref, alt):
 def test_only_non_snp_records(tmp_path, caplog):
     vcf = write_vcf(tmp_path / "v.vcf", NON_SNP_RECORDS)
     with caplog.at_level("INFO", logger="pypsass"):
-        assert list(read_vcf_counts(vcf, "F", "M")) == []
+        (t,) = list(read_vcf_counts(vcf, "F", "M"))
+    assert len(t) == 0  # no site to analyse, but the records are classified
+    assert t.kinds.kind.tolist() == [2, 2, 2, 3, 3, 2, 3, 3, 3]
     assert f"{len(NON_SNP_RECORDS)} non-SNP record(s) dropped" in caplog.text
 
 
@@ -1102,3 +1132,27 @@ def test_multimapping_and_multiallelic_proportions(pool_vcf, tmp_path):
     filtered = run_analysis(pool_vcf, "F", "M", female, male, tmp_path / "o3", params, plot=False)
     fwin = pd.read_csv(filtered.windows, sep="\t").set_index("contig")
     assert fwin.loc["chr1", "prop_multimap_female"] == pytest.approx(1 / 3)  # only NH=2 is left
+
+
+def test_vcf_indel_and_multiallelic_metrics(tmp_path):
+    vcf = write_vcf(
+        tmp_path / "v.vcf",
+        [("A", "G"), ("A", "AT"), ("AT", "A"), ("A", "C,G"), ("AT", "GC"), ("A", "C,G,T,AT")],
+    )
+    female = make_bam(tmp_path / "f.bam", [("chr1", 0, "A" * 50, 60)] * 10 + [("chr2", 0, "A" * 30, 60)])
+    male = make_bam(tmp_path / "m.bam", [("chr1", 0, "A" * 50, 60)] * 10 + [("chr2", 0, "A" * 30, 60)])
+    for strict in (False, True):  # measured on the VCF, so --biallelic-snps changes nothing
+        out = run_analysis(
+            vcf, "F", "M", female, male, tmp_path / f"o{strict}", SMALL, plot=False,
+            biallelic_snps=strict,
+        )  # fmt: skip
+        row = pd.read_csv(out.windows, sep="\t").set_index("contig").loc["chr1"]
+        assert row.n_callable_sites == 50
+        assert row.n_indels == 2  # the MNP and the record with 4 ALT alleles are neither
+        assert row.prop_indels == pytest.approx(2 / 50)
+        assert row.prop_multiallelic_sites == pytest.approx(1 / 50)
+    bed = write_bed(tmp_path, "chr1\t5\t15\n")  # masks the records at 6 and 11
+    masked = run_analysis(vcf, "F", "M", female, male, tmp_path / "m", SMALL, plot=False, mask=bed)
+    row = pd.read_csv(masked.windows, sep="\t").set_index("contig").loc["chr1"]
+    assert row.n_indels == 0
+    assert row.n_callable_sites == 40

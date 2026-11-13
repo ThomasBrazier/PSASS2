@@ -23,7 +23,7 @@ from .bam import (
     parse_region,
     scan_bam,
 )
-from .counts import ContigCounts, InputError
+from .counts import INDEL, MULTIALLELIC_SNP, ContigCounts, InputError, RecordKinds
 from .figures import IgvInfo, check_r, render_dashboard, render_figures
 from .mask import BedMask
 from .progress import Progress
@@ -43,9 +43,9 @@ class Params:
     window_size: int = 100_000
     output_resolution: int = 10_000
     freq_het: float = 0.5
-    range_het: float = 0.15
+    range_het: float | tuple[float, float] = 0.15
     freq_hom: float = 1.0
-    range_hom: float = 0.05
+    range_hom: float | tuple[float, float] = 0.05
     min_fst: float = 0.1
     min_map_quality: int = 0
     figure_contigs: int = 10
@@ -61,8 +61,12 @@ class Params:
                 "(windows would leave parts of the genome uncovered)"
             )
         for name in ("freq_het", "freq_hom", "range_het", "range_hom"):
-            if not 0 <= getattr(self, name) <= 1:
+            value = getattr(self, name)
+            values = value if isinstance(value, tuple) else (value,)
+            if not all(0 <= v <= 1 for v in values):
                 raise InputError(f"--{name.replace('_', '-')} must be between 0 and 1")
+            if isinstance(value, tuple) and (len(value) != 2 or value[0] > value[1]):
+                raise InputError(f"--{name.replace('_', '-')} must be MIN,MAX with MIN not above MAX")
         if self.min_map_quality < 0:
             raise InputError("--min-map-quality must not be negative")
         if self.figure_contigs < 0:
@@ -99,7 +103,8 @@ def site_stats(counts: ContigCounts, p: Params) -> SiteStats:
     sums ``1 - sum(Hw) / sum(Hb)``, in the spirit of Karlsson et al. (2007).
 
     An allele is specific to a pool when it is at ``freq_het`` (+/- ``range_het``) in that
-    pool and at ``freq_hom`` (+/- ``range_hom``) in the other one.
+    pool and at ``freq_hom`` (+/- ``range_hom``) in the other one. A range given as a
+    ``(min, max)`` pair is the frequency interval itself, and its ``freq_*`` is not used.
     """
     c = counts.sorted()
     alleles = c.alleles()
@@ -121,8 +126,10 @@ def site_stats(counts: ContigCounts, p: Params) -> SiteStats:
         usable = ok & (hb > 1e-9)
         fst = np.where(usable, 1 - hw / hb, np.nan)
 
-    def near(freq: np.ndarray, centre: float, rng: float) -> np.ndarray:
+    def near(freq: np.ndarray, centre: float, rng: float | tuple[float, float]) -> np.ndarray:
         with np.errstate(invalid="ignore"):
+            if isinstance(rng, tuple):  # explicit MIN,MAX frequencies: the centre is not used
+                return (freq >= rng[0]) & (freq <= rng[1])
             return np.abs(freq - centre) <= rng
 
     spec: dict[tuple[str, int], np.ndarray] = {}
@@ -288,6 +295,7 @@ def window_frame(
     mapq_f: BaseMapq | None = None,
     mapq_m: BaseMapq | None = None,
     starts_end: int | None = None,
+    kinds: RecordKinds | None = None,
 ) -> pd.DataFrame:
     """Sliding windows of ``window_size`` every ``output_resolution`` bp over ``[lo, hi)``.
 
@@ -302,7 +310,9 @@ def window_frame(
     A pool's nucleotide diversity is its summed site heterozygosity divided by its callable
     bases (read depth >= ``min_depth``), so bases without a VCF site count as invariant. The
     window's ``n_callable_sites`` are the unmasked bases with that depth in at least one pool; it
-    is the denominator of the average heterozygosities and of the multiallelic proportion.
+    is the denominator of the average heterozygosities, of the multiallelic proportion and of
+    the indel proportion. ``kinds`` classifies every VCF record of the range, whether or not it
+    is analysed: multiallelic SNPs and indels are counted on it, on the callable bases.
     """
     starts = np.arange(lo, hi if starts_end is None else min(starts_end, hi), p.output_resolution)
     ends = np.minimum(starts + p.window_size, hi)
@@ -311,14 +321,13 @@ def window_frame(
     if stats is None:
         pos0 = np.empty(0, dtype=np.int64)
         zeros = np.zeros(0)
-        hw, hb, nsite, multiallelic, sf, sm, het_f, het_m = (zeros,) * 8
+        hw, hb, nsite, sf, sm, het_f, het_m = (zeros,) * 7
         pca_sums = [zeros] * 6
     else:
         pos0 = stats.pos - 1
         # unusable sites (nan) contribute nothing to the window sums
         hw, hb = np.nan_to_num(stats.hw), np.nan_to_num(stats.hb)
         nsite = (hb > 0).astype(float)
-        multiallelic = ((hb > 0) & (stats.n_alleles > 2)).astype(float)
         sf, sm = stats.female_specific.astype(float), stats.male_specific.astype(float)
         het_f, het_m = stats.het_f, stats.het_m
         pca_sums = _pca_site_sums(stats, hb > 0)
@@ -349,6 +358,20 @@ def window_frame(
     callable_any = ((depth_f >= p.min_depth) | (depth_m >= p.min_depth)) & ~masked
     n_callable_sites = base_sum(callable_any)
     on_callable = on_bases(callable_any)
+
+    def record_count(kind: int) -> np.ndarray:
+        """VCF records of this kind on the callable bases, by window."""
+        if kinds is None or len(kinds) == 0:
+            return np.zeros(len(starts))
+        idx = kinds.pos - 1 - lo
+        inside = (idx >= 0) & (idx < len(callable_any))
+        flagged = np.zeros(len(idx), dtype=bool)
+        flagged[inside] = callable_any[idx[inside]]
+        c = _cumsum0(((kinds.kind == kind) & flagged).astype(float))
+        a, b = np.searchsorted(kinds.pos - 1, starts, "left"), np.searchsorted(kinds.pos - 1, ends, "left")
+        return c[b] - c[a]
+
+    n_indels = record_count(INDEL)
 
     def avg_het(het: np.ndarray) -> np.ndarray:
         # used sites only, so that both pools sum over the same sites
@@ -403,8 +426,10 @@ def window_frame(
             "avg_mapq_female": mean_mapq(mapq_f),
             "avg_mapq_male": mean_mapq(mapq_m),
             "prop_multiallelic_sites": _ratio_or_nan(
-                wsum(np.where(on_callable, multiallelic, 0.0)), n_callable_sites
+                record_count(MULTIALLELIC_SNP), n_callable_sites
             ),
+            "n_indels": n_indels.astype(int),
+            "prop_indels": _ratio_or_nan(n_indels, n_callable_sites),
             "prop_multimap_female": prop_multimap(mapq_f),
             "prop_multimap_male": prop_multimap(mapq_m),
         }
@@ -562,9 +587,9 @@ def write_qc_report(
 
 
 def _remove_masked_sites(tables: dict[str, ContigCounts], bed: BedMask) -> dict[str, ContigCounts]:
-    """Drop masked sites, and the contigs left without any site."""
-    kept = {c: t.subset(~bed.sites(c, t.pos - 1)) for c, t in tables.items()}
-    return {c: t for c, t in kept.items() if len(t) > 0}
+    """Drop masked sites and records, and the contigs left with neither."""
+    kept = {c: t.without_masked(lambda pos0, c=c: bed.sites(c, pos0)) for c, t in tables.items()}
+    return {c: t for c, t in kept.items() if len(t) > 0 or (t.kinds is not None and len(t.kinds))}
 
 
 def _analysis_bounds(lengths: dict[str, int], region: str | None) -> dict[str, tuple[int, int]]:
@@ -597,6 +622,8 @@ def _read_site_tables(
         t.contig: t
         for t in read_vcf_counts(vcf, female_sample, male_sample, region, biallelic_snps)
     }
+    # contigs with records only (no analysed site) that the BAM files lack are ignored
+    tables = {c: t for c, t in tables.items() if len(t) > 0 or c in lengths}
     unknown = set(tables) - set(lengths)
     if unknown:  # only reachable when the VCF header declares no contigs
         raise InputError(
@@ -605,7 +632,7 @@ def _read_site_tables(
         )
     if bed is not None:
         tables = _remove_masked_sites(tables, bed)
-    if not tables:
+    if not any(len(t) for t in tables.values()):
         log.warning(
             "no SNP site found in the VCF (in the region and outside the mask, if given): "
             "no Fst or SNP calls"
@@ -695,6 +722,9 @@ def _chunk_tasks(
             if counts is not None:
                 pos0 = counts.pos - 1
                 sites = counts.subset((pos0 >= c0) & (pos0 < data_hi))
+                if counts.kinds is not None:
+                    k0 = counts.kinds.pos - 1
+                    sites.kinds = counts.kinds.subset((k0 >= c0) & (k0 < data_hi))
             tasks.append(ChunkTask(contig, c0, c1, data_hi, sites, bams, contig_bed, params))
     return tasks
 
@@ -719,12 +749,13 @@ def _analyse_chunk(task: ChunkTask) -> ChunkResult:
         scan_bam(bam, contig, c0, hi, params.min_map_quality, count_from=(c0, c1), io_threads=1)
         for bam in task.bams
     )
+    kinds = task.counts.kinds if task.counts is not None else None
     counts = task.counts if task.counts is not None and len(task.counts) > 0 else None
     stats = site_stats(counts, params) if counts is not None else None
     masked = task.bed.bases(contig, c0, hi) if task.bed is not None else np.zeros(hi - c0, bool)
     windows = window_frame(
         contig, c0, hi, stats, female.depth, male.depth, params, masked,
-        female.mapq, male.mapq, starts_end=c1,
+        female.mapq, male.mapq, starts_end=c1, kinds=kinds,
     )  # fmt: skip
     depth = _depth_sums(c1 - c0, masked, female.depth, male.depth)
     reads = (female.reads, male.reads)

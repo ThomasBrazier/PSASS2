@@ -715,7 +715,9 @@
       depth_male: "Male pool read depth over the window.",
       avg_mapq_female: "Mean mapping quality of the female pool's read bases in the window.",
       avg_mapq_male: "Mean mapping quality of the male pool's read bases in the window.",
-      prop_multiallelic_sites: "Used sites with more than 2 alleles, divided by the callable bases.",
+      prop_multiallelic_sites: "VCF SNP records with more than 2 alleles (before any filter), divided by the callable bases.",
+      n_indels: "Indel records of the VCF in the window (before any filter).",
+      prop_indels: "Indel records of the VCF divided by the callable bases.",
       prop_multimap_female: "Share of the female pool's read bases from multimapping reads.",
       prop_multimap_male: "Share of the male pool's read bases from multimapping reads.",
       rel_depth_female: "Female window depth divided by the pool's median window depth.",
@@ -853,6 +855,55 @@
     }
   }
 
+  // --- alignment bar: a vertical line over the plots and the reads, moved with the mouse ---
+
+  const bar = { x: null, dragging: false }; // x in pixels, from the left of <main>
+
+  function placeBar() {
+    const el = element("align-bar");
+    const main = el.parentElement;
+    el.hidden = !element("bar-show").checked;
+    if (el.hidden) return;
+    if (bar.x === null) bar.x = main.clientWidth / 2;
+    bar.x = Math.min(Math.max(bar.x, 0), main.clientWidth - 1);
+    el.style.left = bar.x + "px";
+    el.style.height = main.scrollHeight + "px";
+    // the genomic position under the bar, while it is over the plot area
+    const label = el.querySelector(".label");
+    const axis = plot._fullLayout && plot._fullLayout.xaxis;
+    label.textContent = "";
+    if (axis && !plot.hidden) {
+      const x = bar.x + main.getBoundingClientRect().left - plot.getBoundingClientRect().left;
+      if (x >= axis._offset && x <= axis._offset + axis._length) {
+        const value = axis.p2d(x - axis._offset);
+        label.textContent = state.contigs.size === 1 ? number.format(Math.round(value)) : "";
+      }
+    }
+  }
+
+  function setupBar() {
+    const el = element("align-bar");
+    const main = el.parentElement;
+    element("bar-show").addEventListener("change", placeBar);
+    el.addEventListener("mousedown", (event) => {
+      bar.dragging = true;
+      event.preventDefault();
+    });
+    el.addEventListener("dblclick", () => {
+      bar.x = null;
+      placeBar();
+    });
+    window.addEventListener("mousemove", (event) => {
+      if (!bar.dragging) return;
+      bar.x = event.clientX - main.getBoundingClientRect().left;
+      placeBar();
+    });
+    window.addEventListener("mouseup", () => (bar.dragging = false));
+    window.addEventListener("resize", placeBar);
+    plot.on("plotly_afterplot", placeBar); // the plot's size and ranges move the label and height
+    if (window.ResizeObserver) new ResizeObserver(placeBar).observe(main);
+  }
+
   buildContigs();
   buildMetrics();
   buildNotices();
@@ -860,6 +911,7 @@
   element("region-apply").addEventListener("click", applyRegion);
   element("region-reset").addEventListener("click", resetRegion);
   Plotly.newPlot(plot, [], {});
+  setupBar();
   plot.on("plotly_relayout", onRelayout);
   plot.on("plotly_doubleclick", resetRegion);
   plot.addEventListener("wheel", onYWheel, { passive: false });

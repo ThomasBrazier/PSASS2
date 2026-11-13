@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -9,6 +10,27 @@ import numpy as np
 
 class InputError(Exception):
     """Raised for invalid or inconsistent user input."""
+
+
+SNP, MULTIALLELIC_SNP, INDEL, OTHER = range(4)  # kinds of VCF records
+
+
+@dataclass
+class RecordKinds:
+    """The kind of every VCF record of a contig, whether or not it is analysed.
+
+    ``pos`` are 1-based positions in increasing order. ``kind`` is ``SNP``, ``MULTIALLELIC_SNP``
+    (a SNP with several ALT alleles), ``INDEL`` (an allele of another length than REF) or ``OTHER``.
+    """
+
+    pos: np.ndarray
+    kind: np.ndarray
+
+    def subset(self, keep: np.ndarray) -> RecordKinds:
+        return RecordKinds(self.pos[keep], self.kind[keep])
+
+    def __len__(self) -> int:
+        return len(self.pos)
 
 
 @dataclass
@@ -27,6 +49,7 @@ class ContigCounts:
     alt: np.ndarray  # ALT alleles, comma-separated, shape (n,)
     female: np.ndarray  # shape (n, K)
     male: np.ndarray  # shape (n, K)
+    kinds: RecordKinds | None = None  # all the VCF records of the contig, before any filter
 
     def __post_init__(self) -> None:
         n = len(self.pos)
@@ -34,6 +57,13 @@ class ContigCounts:
             raise ValueError("ref/alt must have one entry per site")
         if self.female.ndim != 2 or self.female.shape != self.male.shape or len(self.female) != n:
             raise ValueError("count arrays must have the same shape (n_sites, n_alleles)")
+
+    def without_masked(self, masked_sites: Callable[[np.ndarray], np.ndarray]) -> ContigCounts:
+        """Drop the sites, and the records, for which ``masked_sites(0-based positions)`` is true."""
+        out = self.subset(~masked_sites(self.pos - 1))
+        if self.kinds is not None:
+            out.kinds = self.kinds.subset(~masked_sites(self.kinds.pos - 1))
+        return out
 
     def alleles(self) -> np.ndarray:
         """Allele strings, shape (n, K): REF then ALTs, empty where a site has fewer alleles."""
@@ -59,6 +89,7 @@ class ContigCounts:
             self.alt[keep],
             self.female[keep],
             self.male[keep],
+            self.kinds,
         )
 
     @property

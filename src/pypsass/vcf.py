@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pysam
 
-from .counts import ContigCounts, InputError
+from .counts import INDEL, MULTIALLELIC_SNP, OTHER, SNP, ContigCounts, InputError, RecordKinds
 
 BASES = frozenset("ACGT")  # alleles of a SNP
 
@@ -124,6 +124,8 @@ def read_vcf_counts(
     snp = data["variants/numalt"] <= 3
     snp &= pd.Series(ref).isin(BASES).to_numpy()
     snp &= (pd.DataFrame(alt).isin(BASES).to_numpy() | ~present).all(axis=1)
+    # every record is classified here, before the filters below: these counts describe the VCF
+    kind = _record_kinds(ref, alt, snp, n_alt)
     if not snp.all():
         log.info("%d non-SNP record(s) dropped (indels and other variants)", (~snp).sum())
     if biallelic_snps:
@@ -131,24 +133,58 @@ def read_vcf_counts(
         if multi.any():
             log.info("%d multiallelic SNP site(s) dropped by --biallelic-snps", multi.sum())
         snp &= n_alt == 1
-    if not snp.any():
-        return
-    alt, n_alt = alt[snp], n_alt[snp]
-    # ALT alleles are left-aligned (the empty ones come last): join the non-empty ones
-    alt_str = np.where(n_alt > 0, alt[:, 0], ".").astype(object)
-    for k in range(1, alt.shape[1]):
-        alt_str = np.where(n_alt > k, alt_str + "," + alt[:, k], alt_str)
-    # int64 avoids int16 overflow in depth sums; -1 marks a missing count. Drop unused columns.
-    n_alleles = 1 + int(n_alt.max())
-    ad = np.clip(ad[snp][:, :, :n_alleles].astype(np.int64), 0, None)
-    f, m = ad[:, female_column, :], ad[:, male_column, :]
-    chrom, pos, ref = chrom[snp], pos[snp], ref[snp]
-    # group by contig in one pass, contigs in order of appearance, sites in file order
-    codes, contigs = pd.factorize(chrom)
-    order = np.argsort(codes, kind="stable")
-    bounds = np.cumsum(np.bincount(codes, minlength=len(contigs)))
-    for contig, stop, start in zip(contigs, bounds, np.r_[0, bounds[:-1]], strict=True):
-        sel = order[start:stop]
-        yield ContigCounts(
-            str(contig), pos[sel].astype(np.int64), ref[sel], alt_str[sel], f[sel], m[sel]
-        )
+    all_chrom, all_pos = chrom, pos
+    sites: dict[str, tuple] = {}
+    if snp.any():
+        alt, n_alt = alt[snp], n_alt[snp]
+        # ALT alleles are left-aligned (the empty ones come last): join the non-empty ones
+        alt_str = np.where(n_alt > 0, alt[:, 0], ".").astype(object)
+        for k in range(1, alt.shape[1]):
+            alt_str = np.where(n_alt > k, alt_str + "," + alt[:, k], alt_str)
+        # int64 avoids int16 overflow in depth sums; -1 marks a missing count. Drop unused columns.
+        n_alleles = 1 + int(n_alt.max())
+        ad = np.clip(ad[snp][:, :, :n_alleles].astype(np.int64), 0, None)
+        f, m = ad[:, female_column, :], ad[:, male_column, :]
+        chrom, pos, ref = chrom[snp], pos[snp], ref[snp]
+        # group by contig in one pass, contigs in order of appearance, sites in file order
+        codes, contigs = pd.factorize(chrom)
+        order = np.argsort(codes, kind="stable")
+        bounds = np.cumsum(np.bincount(codes, minlength=len(contigs)))
+        for contig, stop, start in zip(contigs, bounds, np.r_[0, bounds[:-1]], strict=True):
+            sel = order[start:stop]
+            sites[str(contig)] = (pos[sel].astype(np.int64), ref[sel], alt_str[sel], f[sel], m[sel])
+    # a contig with records but no analysed site is still yielded, for its record counts
+    codes, contigs = pd.factorize(all_chrom)
+    for code, contig in enumerate(contigs):
+        sel = np.flatnonzero(codes == code)
+        sel = sel[np.argsort(all_pos[sel], kind="stable")]
+        kinds = RecordKinds(all_pos[sel].astype(np.int64), kind[sel])
+        if str(contig) in sites:
+            yield ContigCounts(str(contig), *sites[str(contig)], kinds=kinds)
+        else:
+            none = np.empty(0, dtype=object)
+            empty = np.zeros((0, 1), dtype=np.int64)
+            yield ContigCounts(
+                str(contig), np.empty(0, dtype=np.int64), none, none, empty, empty, kinds=kinds
+            )
+
+
+def _record_kinds(ref: np.ndarray, alt: np.ndarray, snp: np.ndarray, n_alt: np.ndarray) -> np.ndarray:
+    """``SNP``, ``MULTIALLELIC_SNP``, ``INDEL`` or ``OTHER`` for each record.
+
+    An indel is a record that is not a SNP and has an allele of letters (A, C, G, T, N) whose
+    length differs from REF. MNPs, ``*`` and symbolic alleles are ``OTHER``.
+    """
+    kind = np.full(len(ref), OTHER, dtype=np.int8)
+    ref_series = pd.Series(ref)
+    ref_len = ref_series.str.len().to_numpy()
+    ref_ok = ref_series.str.fullmatch("[ACGTN]+").to_numpy(dtype=bool, na_value=False)
+    indel = np.zeros(len(ref), dtype=bool)
+    for k in range(alt.shape[1]):
+        column = pd.Series(alt[:, k])
+        letters = column.str.fullmatch("[ACGTN]+").to_numpy(dtype=bool, na_value=False)
+        indel |= letters & (column.str.len().to_numpy() != ref_len)
+    kind[ref_ok & indel & ~snp] = INDEL
+    kind[snp] = SNP
+    kind[snp & (n_alt >= 2)] = MULTIALLELIC_SNP
+    return kind

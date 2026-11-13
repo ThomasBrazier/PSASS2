@@ -25,6 +25,14 @@
 [ ] Identification of significant peaks
 
 
+Redefine --strict-biallelic
+Rename --strict-biallelic in --biallelic-snps
+--strict-biallelic, measure sites that are het in one sex and hom in the other
+biallelic site = a site hom in one sex and het in the other
+| `--freq-het`, `--range-het` | 0.5, 0.15 | frequency (± range) of an allele in the pool that carries it heterozygously |
+| `--freq-hom`, `--range-hom` | 1, 0.05 | frequency (± range) of that allele in the other pool |
+
+
 [ ] pyPSASS loses about 20% of the VCF records, though, because freebayes merges nearby
   variants into complex records that pyPSASS drops.
 [ ] gVCF: not supported (decided to drop it); n_callable_sites comes from BAM depth

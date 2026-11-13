@@ -67,8 +67,8 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 | `--min-depth` | 10 | minimum depth in **both** pools for a site to be used (at least 2) |
 | `--window-size` | 100000 | window size (bp) |
 | `--output-resolution` | 10000 | distance between window starts (bp); must not exceed `--window-size` |
-| `--freq-het`, `--range-het` | 0.5, 0.15 | frequency (± range) of an allele in the pool that carries it heterozygously |
-| `--freq-hom`, `--range-hom` | 1, 0.05 | frequency (± range) of that allele in the other pool |
+| `--freq-het`, `--range-het` | 0.5, 0.15 | frequency (± range) of an allele in the pool that carries it heterozygously; `--range-het MIN,MAX` gives the frequency interval itself and `--freq-het` is then unused |
+| `--freq-hom`, `--range-hom` | 1, 0.05 | frequency (± range) of that allele in the other pool; `--range-hom MIN,MAX` works the same way |
 | `--min-fst` | 0.1 | minimum per-site Fst written to `fst_sites.tsv` |
 | `--min-map-quality` | 0 | minimum mapping quality of the reads used for depth and MAPQ |
 | `--figure-contigs` | 10 | number of contigs with their own figure (0 for none) |
@@ -86,7 +86,7 @@ log), a line is logged every 5% instead.
 ## Outputs (in the output directory)
 
 - `windows.tsv`: one row per sliding window: `contig start end pos n_sites_used n_sites_dropped n_callable_sites fst pc1_female pc1_male pc1_var avg_het_female
-  avg_het_male pi_female pi_male female_snps male_snps depth_female depth_male avg_mapq_female avg_mapq_male prop_multiallelic_sites prop_multimap_female prop_multimap_male rel_depth_female rel_depth_male depth_ratio_log2 sex_linkage_score`. `pos` is the window
+  avg_het_male pi_female pi_male female_snps male_snps depth_female depth_male avg_mapq_female avg_mapq_male prop_multiallelic_sites n_indels prop_indels prop_multimap_female prop_multimap_male rel_depth_female rel_depth_male depth_ratio_log2 sex_linkage_score`. `pos` is the window
   centre. `n_sites_used`, `n_sites_dropped` and `n_callable_sites` count the window's sites (see
   [Site counts](#site-counts)).
   `pc1_female`, `pc1_male` and `pc1_var` are the loadings of each pool on the first axis of a PCA of the
@@ -173,6 +173,9 @@ needs a running R server.
 - **Metrics:** tick the columns of `windows.tsv`, `pool_specific_snps.tsv` and `fst_sites.tsv` to show,
   with one panel each. Missing values are gaps. Hover a metric for a short description of how it is
   calculated.
+- **Alignment bar:** tick *Show a vertical bar* to get a black line over the plots and the reads. Drag it
+  to compare positions across tracks (with one contig, it shows the position under it); double-click it
+  to centre it.
 - **Reads (IGV):** under the plots, an embedded [igv.js](https://github.com/igvteam/igv.js) viewer shows
   the reads of the two pools' BAM files, and the VCF. The dashboard holds no reads, and the BAMs stay where
   they are. There are two ways to load them:
@@ -243,8 +246,8 @@ only SNP records are read, and invariant bases come from the BAM depth.
 - **`n_callable_sites`**: the window's unmasked bases with BAM read depth ≥ `--min-depth` in at least
   one pool. Bases without a VCF site count as invariant.
 
-`n_callable_sites` is the denominator of per-site averages: `avg_het_*` and `prop_multiallelic_sites`
-divide by it, with a numerator summed over the used sites on callable bases. A count of used sites would
+`n_callable_sites` is the denominator of per-site averages: `avg_het_*`, `prop_multiallelic_sites` and `prop_indels`
+divide by it, with a numerator summed over the sites (or VCF records) on callable bases. A count of used sites would
 be a wrong denominator, as it ignores the invariant bases: two windows with the same heterozygous
 sites would look the same whatever their coverage. `n_sites_dropped` flags windows where many sites
 were lost, whose statistics rest on fewer sites. `pi_*` also divides by callable bases, but by
@@ -275,8 +278,12 @@ those of its own pool only.
   were removed. A SNP's `mapq_*` is the mean over the pool's reads aligned to that base, whichever
   allele they carry. A window's `avg_mapq_*` is the mean over all read bases on its unmasked bases, so
   it is weighted by coverage. Both are `NA` without reads.
-- `prop_multiallelic_sites` is the number of used sites with more than 2 alleles (REF + ALT in the VCF
-  record), on callable bases, divided by `n_callable_sites`; `NA` without callable bases.
+- `prop_multiallelic_sites` is the number of SNP records of the VCF with more than 2 alleles (REF + ALT),
+  on callable bases, divided by `n_callable_sites`; `NA` without callable bases. `n_indels` is the number
+  of indel records on callable bases (a record that is not a SNP and has an allele of A/C/G/T/N letters
+  of another length than REF; MNPs, `*`, symbolic alleles and records with more than 3 ALT alleles are
+  neither) and `prop_indels` is `n_indels / n_callable_sites`. Both are measured on the VCF records
+  before any filter (depth, `--min-depth`, `--biallelic-snps`); only `--mask` removes records.
   `prop_multimap_female` / `prop_multimap_male` are the share of the pool's read bases, on the window's
   unmasked bases, from multimapping reads (`NH` above 1, or MAPQ 0 when there is no `NH` tag). They use the
   reads counted for depth, so with `--min-map-quality` above 0 the MAPQ 0 reads are gone; `NA` without reads.
