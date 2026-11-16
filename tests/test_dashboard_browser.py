@@ -222,6 +222,41 @@ def test_region_is_exactly_the_positions_asked(page):
     assert page.page.input_value("#region-end") == "2000"
 
 
+def test_snapshots_are_listed_restored_and_exported_as_bed(page, tmp_path):
+    assert page.page.is_disabled("#snap-add")  # several contigs
+    assert page.page.is_disabled("#snap-export")
+    page.only("Chr1")
+    page.page.click("#snap-add")  # the whole contig
+    page.page.fill("#region-start", "100")
+    page.page.fill("#region-end", "200")
+    page.page.click("#region-apply")
+    page.settle()
+    page.page.click("#snap-add")
+    page.page.click("#snap-add")  # a duplicate
+    labels = page.page.locator("#snap-list .snap-go").all_inner_texts()
+    assert labels == [f"Chr1:1-{LENGTHS['Chr1']}", "Chr1:100-200"]
+
+    with page.page.expect_download() as download:
+        page.page.click("#snap-export")
+    path = tmp_path / "out.bed"
+    download.value.save_as(path)
+    assert download.value.suggested_filename == "pypsass_intervals.bed"
+    assert path.read_text().splitlines() == [
+        f"Chr1\t0\t{LENGTHS['Chr1']}\tChr1:1-{LENGTHS['Chr1']}",
+        "Chr1\t99\t200\tChr1:100-200",
+    ]
+
+    page.only("NA")  # another view, then back to a saved interval
+    page.page.locator("#snap-list .snap-go").nth(1).click()
+    page.settle()
+    assert page.x_range() == [99.5, 200.5]
+    assert page.count() == 1
+    page.page.locator("#snap-list .snap-del").first.click()
+    assert page.page.locator("#snap-list .snap-go").count() == 1
+    page.page.click("#snap-clear")
+    assert page.page.is_disabled("#snap-export")
+
+
 def test_panning_off_the_contig_leaves_consistent_boxes(page):
     page.only("Chr1")
     page.page.evaluate(

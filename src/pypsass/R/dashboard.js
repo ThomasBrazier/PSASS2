@@ -201,6 +201,7 @@
       }
     }
     syncRegion(contigs);
+    syncSnapshot(contigs);
     if (contigs.length === 0 || metrics.length === 0) {
       showMessage(contigs.length === 0 ? "Select at least one contig." : "Select at least one metric.");
       return; // the plot stays, hidden: purging it would also remove its event listeners
@@ -582,18 +583,163 @@
   }
 
   // The locus of the plots, 0-based half-open, when one contig is selected.
-  function plotLocus() {
+  function viewInterval() {
     const contigs = selected();
     if (contigs.length !== 1) return null;
     const [lo, hi] = state.range || fullRange(contigs);
-    let start = Math.max(Math.ceil(lo) - 1, 0);
-    let end = Math.min(Math.floor(hi), data.contigs.end[contigs[0]]);
+    const start = Math.max(Math.ceil(lo) - 1, 0);
+    const end = Math.min(Math.floor(hi), data.contigs.end[contigs[0]]);
+    return { chr: data.contigs.name[contigs[0]], start, end };
+  }
+
+  function plotLocus() {
+    const view = viewInterval();
+    if (!view) return null;
+    let { start, end } = view;
     const wide = end - start > IGV_MAX_SPAN;
     if (wide) {
       start = Math.max(Math.round((start + end - IGV_MAX_SPAN) / 2), 0);
       end = start + IGV_MAX_SPAN;
     }
-    return { chr: data.contigs.name[contigs[0]], start, end, wide };
+    return { chr: view.chr, start, end, wide };
+  }
+
+  // --- saved intervals: snapshots of the view, exported as BED ---
+
+  const saved = [];
+  const intervalLabel = (s) => `${s.chr}:${s.start + 1}-${s.end}`;
+
+  function syncSnapshot(contigs) {
+    const single = contigs.length === 1;
+    const view = single ? viewInterval() : null;
+    element("snap-add").disabled = !view || view.end <= view.start;
+    element("snap-note").textContent = single ? "" : "Select a single contig to take a snapshot.";
+  }
+
+  // Served over http (pypsass-view), the list lives in the run's pypsass_intervals.bed;
+  // opened from disk, it only lasts until the page is closed, and Export BED is the way to keep it.
+  const INTERVALS_FILE = "pypsass_intervals.bed";
+  const served = location.protocol === "http:" || location.protocol === "https:";
+  let loaded = !served;
+  let writing = Promise.resolve();
+
+  const bedText = () =>
+    saved.map((s) => [s.chr, s.start, s.end, intervalLabel(s)].join("\t")).join("\n") + (saved.length ? "\n" : "");
+
+  function parseBed(text) {
+    const found = [];
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim() || /^(#|track|browser)/.test(line)) continue;
+      const [chr, start, end] = line.split("\t");
+      const [a, b] = [Number(start), Number(end)];
+      if (chr && Number.isInteger(a) && Number.isInteger(b) && a >= 0 && b > a) found.push({ chr, start: a, end: b });
+    }
+    return found;
+  }
+
+  const addUnique = (view) => {
+    if (saved.some((s) => s.chr === view.chr && s.start === view.start && s.end === view.end)) return false;
+    saved.push(view);
+    return true;
+  };
+
+  function persist() {
+    if (!served || !loaded) return;
+    const body = bedText();
+    writing = writing
+      .then(() => fetch(INTERVALS_FILE, { method: "PUT", body, headers: { "Content-Type": "text/plain" } }))
+      .then((response) => {
+        if (!response.ok) throw new Error(String(response.status));
+        element("snap-note").textContent = "";
+      })
+      .catch(() => {
+        element("snap-note").textContent =
+          `Could not save ${INTERVALS_FILE}: open the dashboard with pypsass-view. Export BED keeps the list.`;
+      });
+  }
+
+  async function loadSaved() {
+    if (!served) return;
+    try {
+      const response = await fetch(INTERVALS_FILE, { cache: "no-store" });
+      if (response.ok) {
+        const before = saved.splice(0);
+        parseBed(await response.text()).forEach(addUnique);
+        const added = before.map(addUnique).includes(true);
+        loaded = true;
+        renderSaved();
+        if (added) persist();
+      }
+      else if (response.status === 404 && saved.length) {
+        loaded = true; // no file yet: write what was saved while waiting
+        persist();
+      }
+    } catch {
+      // no server behind the page: the list stays in the page
+    }
+    loaded = true;
+  }
+
+  function renderSaved() {
+    const list = element("snap-list");
+    list.replaceChildren();
+    saved.forEach((s, i) => {
+      const row = document.createElement("div");
+      row.className = "row";
+      const go = document.createElement("button");
+      go.type = "button";
+      go.className = "snap-go";
+      go.textContent = intervalLabel(s);
+      go.title = "Show this interval";
+      go.addEventListener("click", () => restoreInterval(s));
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "only snap-del";
+      del.textContent = "✕";
+      del.title = "Remove";
+      del.setAttribute("aria-label", "Remove " + intervalLabel(s));
+      del.addEventListener("click", () => {
+        saved.splice(i, 1);
+        renderSaved();
+        persist();
+      });
+      row.append(go, del);
+      list.append(row);
+    });
+    element("snap-export").disabled = saved.length === 0;
+    element("snap-clear").disabled = saved.length === 0;
+    element("snap-count").textContent = saved.length ? String(saved.length) : "";
+  }
+
+  function addSnapshot() {
+    const view = viewInterval();
+    if (!view || view.end <= view.start) return;
+    if (!addUnique(view)) return;
+    renderSaved();
+    persist();
+  }
+
+  function restoreInterval(s) {
+    const index = data.contigs.name.indexOf(s.chr);
+    if (index < 0) return;
+    state.contigs = new Set([index]);
+    state.range = [s.start + 0.5, s.end + 0.5];
+    coordinateCache = new Map();
+    contigRows.forEach(({ box }, i) => { box.checked = i === index; });
+    updateContigCount();
+    render();
+  }
+
+  function exportBed() {
+    if (!saved.length) return;
+    const url = URL.createObjectURL(new Blob([bedText()], { type: "text/plain" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = INTERVALS_FILE;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   const sameLocus = (a, b) =>
@@ -711,6 +857,10 @@
       pi_male: "Male pool nucleotide diversity per callable base.",
       female_snps: "Sites with an allele at the heterozygous frequency in the female pool and the homozygous one in the male pool.",
       male_snps: "Sites with an allele at the heterozygous frequency in the male pool and the homozygous one in the female pool.",
+      log2_freq_ratio: "log2 of the summed male over the summed female frequencies of the window's pool-specific alleles (NA without any, or if a sum is 0).",
+      prop_female_snps: "Female-specific SNPs over the SNPs used in the window (NA without used sites).",
+      prop_male_snps: "Male-specific SNPs over the SNPs used in the window (NA without used sites).",
+      ratio_male_female_snps: "Male-specific SNPs divided by female-specific SNPs (NA without female-specific SNPs).",
       depth_female: "Female pool read depth over the window.",
       depth_male: "Male pool read depth over the window.",
       avg_mapq_female: "Mean mapping quality of the female pool's read bases in the window.",
@@ -731,6 +881,7 @@
       allele: "The pool-specific allele.",
       freq_female: "Frequency of the allele in the female pool.",
       freq_male: "Frequency of the allele in the male pool.",
+      log2_freq_ratio: "log2(male frequency / female frequency) of the allele (NA if either is 0).",
       mapq_female: "Mean mapping quality of the female pool's reads at the site.",
       mapq_male: "Mean mapping quality of the male pool's reads at the site.",
     },
@@ -904,12 +1055,137 @@
     if (window.ResizeObserver) new ResizeObserver(placeBar).observe(main);
   }
 
+  // ---- Summary sheet: mapping and genome statistics, genome-wide Fst, folded SFS ----
+  const SUMMARY_HELP = {
+    uniquely_mapped: "Mapped reads that are not multimapping (NH of 1, or MAPQ above 0 without an NH tag).",
+    multi_mapped: "Mapped reads with NH above 1 (or MAPQ 0 without an NH tag).",
+    unmapped: "Reads without an alignment.",
+    total: "Primary reads of the whole BAM file (secondary and supplementary alignments are not counted).",
+    mapped_pct: "Uniquely and multi-mapped reads as a percentage of all reads.",
+    duplicates: "Mapped reads flagged as duplicates (0x400); they are left out of depth and MAPQ.",
+    duplicates_pct: "Duplicates as a percentage of the mapped reads.",
+    mean_depth: "Mean read depth over the analysed, unmasked bases.",
+  };
+  const fmt = (x, digits) =>
+    x === null || x === undefined ? "NA" : digits === undefined ? number.format(x) : x.toFixed(digits);
+
+  function summaryTable(title, header, rows) {
+    const table = document.createElement("table");
+    table.className = "summary";
+    const caption = document.createElement("caption");
+    caption.textContent = title;
+    table.appendChild(caption);
+    const head = table.createTHead().insertRow();
+    header.forEach((h) => {
+      const th = document.createElement("th");
+      th.textContent = h;
+      head.appendChild(th);
+    });
+    const body = table.createTBody();
+    rows.forEach(([label, help, ...cells]) => {
+      const tr = body.insertRow();
+      const th = document.createElement("th");
+      th.scope = "row";
+      th.textContent = label;
+      if (help) th.title = help;
+      tr.appendChild(th);
+      cells.forEach((c) => (tr.insertCell().textContent = c));
+    });
+    return table;
+  }
+
+  function buildSummary() {
+    const s = data.summary;
+    const root = element("summary");
+    const f = s.pools.female, m = s.pools.male;
+    const pair = (key, digits) => [fmt(f[key], digits), fmt(m[key], digits)];
+    const reads = [
+      ["Uniquely mapped reads", SUMMARY_HELP.uniquely_mapped, ...pair("uniquely_mapped")],
+      ["Multi-mapped reads", SUMMARY_HELP.multi_mapped, ...pair("multi_mapped")],
+      ["Unmapped reads", SUMMARY_HELP.unmapped, ...pair("unmapped")],
+      ["Total reads", SUMMARY_HELP.total, ...pair("total")],
+      ["Mapped (%)", SUMMARY_HELP.mapped_pct, ...pair("mapped_pct", 2)],
+      ["Duplicates", SUMMARY_HELP.duplicates, ...pair("duplicates")],
+      ["Duplicates (% of mapped)", SUMMARY_HELP.duplicates_pct, ...pair("duplicates_pct", 2)],
+      ["Mean depth", SUMMARY_HELP.mean_depth, ...pair("mean_depth", 1)],
+    ];
+    root.appendChild(summaryTable("Mapping (QC) per pool", ["", "Female", "Male"], reads));
+    const k = s.sites;
+    const sites = [
+      ["VCF records", "Every record of the VCF (in the region), of any kind.", fmt(k.vcf_records)],
+      ["Dropped: indels", "Records with an allele of another length than REF.", fmt(k.indels)],
+      ["Dropped: other records", "Records that are neither SNPs nor indels.", fmt(k.other)],
+      ["Multiallelic SNPs", "SNPs with several ALT alleles (dropped by --biallelic-snps).", fmt(k.multiallelic_snps)],
+      ["SNP sites kept", "SNP sites left after the filters on the records and the mask.", fmt(k.snps)],
+      ["Dropped: below min depth (" + s.min_depth + ")", "Kept SNP sites below --min-depth in a pool.", fmt(k.below_min_depth)],
+      ["SNP sites used", "Sites with depth in both pools and a difference between them: the Fst sites.", fmt(k.usable)],
+    ];
+    root.appendChild(summaryTable("Sites before and after filtering", ["", "Sites"], sites));
+    const fst = document.createElement("p");
+    fst.id = "genome-fst";
+    fst.innerHTML = "Genome-wide Fst between the pools: <b></b>";
+    fst.querySelector("b").textContent = fmt(s.fst, 4);
+    fst.title = "1 - sum of the within-pool diversity / sum of the between-pool diversity over all used sites.";
+    root.appendChild(fst);
+    const chart = document.createElement("div");
+    chart.id = "sfs-plot";
+    root.appendChild(chart);
+    const note = document.createElement("p");
+    note.className = "note";
+    note.textContent =
+      "Folded SFS of the biallelic SNPs: the reads of each site are projected to " + s.sfs_samples +
+      " reads (hypergeometric), so sites with fewer reads in a pool are skipped (female " +
+      number.format(f.sfs_skipped) + ", male " + number.format(m.sfs_skipped) + "). " +
+      "Bars give the share of the " + number.format(Math.round(f.sfs_sites)) + " / " +
+      number.format(Math.round(m.sfs_sites)) + " (female / male) sites kept.";
+    root.appendChild(note);
+    const bins = f.sfs.map((_, i) => i);
+    Plotly.newPlot(
+      chart,
+      [["female", f], ["male", m]].map(([pool, p]) => ({
+        type: "bar", name: pool, x: bins, y: p.sfs, marker: { color: COLORS[pool] },
+      })),
+      {
+        barmode: "group", height: 320, margin: { l: 60, r: 20, t: 30, b: 50 },
+        title: { text: "Folded site frequency spectrum (" + s.sfs_samples + " reads)", font: { size: 13 } },
+        xaxis: { title: "Minor allele count", dtick: Math.max(1, Math.ceil(bins.length / 16)) },
+        yaxis: { title: "Proportion of sites", rangemode: "tozero" },
+        legend: { orientation: "h", y: 1.12 },
+      },
+      { displaylogo: false, responsive: true }
+    );
+  }
+
+  function setupTabs() {
+    if (!data.summary) return;
+    buildSummary();
+    const tabs = ["genome", "summary"];
+    function show(name) {
+      document.body.classList.toggle("summary-tab", name === "summary");
+      element("summary").hidden = name !== "summary";
+      tabs.forEach((t) => element("tab-" + t).setAttribute("aria-selected", String(t === name)));
+      // a chart drawn while hidden has no size
+      Plotly.Plots.resize(name === "summary" ? element("sfs-plot") : plot);
+    }
+    tabs.forEach((t) => element("tab-" + t).addEventListener("click", () => show(t)));
+  }
+
   buildContigs();
   buildMetrics();
   buildNotices();
   buildIgvPanel();
+  setupTabs();
   element("region-apply").addEventListener("click", applyRegion);
   element("region-reset").addEventListener("click", resetRegion);
+  element("snap-add").addEventListener("click", addSnapshot);
+  element("snap-export").addEventListener("click", exportBed);
+  element("snap-clear").addEventListener("click", () => {
+    saved.length = 0;
+    renderSaved();
+    persist();
+  });
+  renderSaved();
+  loadSaved();
   Plotly.newPlot(plot, [], {});
   setupBar();
   plot.on("plotly_relayout", onRelayout);

@@ -2,8 +2,9 @@
 
 A page opened from disk cannot read files by their path, and its file picker shows the files of the
 computer running the browser (not those of a server or dev container). Served by this command, the
-dashboard loads the run's files with one click. Only the dashboard and the files listed in
-``dashboard_files.json`` are served, by default to this computer only. igv.js reads BAM and VCF
+dashboard loads the run's files with one click, and keeps its saved intervals in the run's
+``pypsass_intervals.bed`` (the one file the server writes). Only the dashboard, that file and the
+files listed in ``dashboard_files.json`` are served, by default to this computer only. igv.js reads BAM and VCF
 files by byte ranges, so HTTP range requests are supported.
 """
 
@@ -27,6 +28,8 @@ log = logging.getLogger("pypsass")
 
 DASHBOARD_NAME = "dashboard.html"
 FILES_NAME = "dashboard_files.json"
+INTERVALS_NAME = "pypsass_intervals.bed"  # the dashboard's saved intervals, read and written by it
+_MAX_INTERVALS_BYTES = 1 << 20
 DEFAULT_PORT = 8765
 _CHUNK = 1 << 20
 _RANGE = re.compile(r"bytes=(\d*)-(\d*)$")
@@ -111,6 +114,7 @@ def make_server(
     """An HTTP server of the dashboard and its files (``port=0`` picks a free port)."""
     routes, manifest = _routes(output_dir)
     manifest_body = json.dumps(manifest).encode()
+    intervals = output_dir / INTERVALS_NAME
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 (http.server's naming)
@@ -118,6 +122,36 @@ def make_server(
 
         def do_HEAD(self) -> None:  # noqa: N802
             self._serve(with_body=False)
+
+        def do_PUT(self) -> None:  # noqa: N802
+            """Save the dashboard's intervals: the only file this server writes."""
+            if unquote(urlsplit(self.path).path) != "/" + INTERVALS_NAME:
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            origin = self.headers.get("Origin")
+            if origin and urlsplit(origin).netloc != self.headers.get("Host"):
+                self.send_error(HTTPStatus.FORBIDDEN)  # a page of another site
+                return
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                self.send_error(HTTPStatus.LENGTH_REQUIRED)
+                return
+            if not 0 <= length <= _MAX_INTERVALS_BYTES:
+                self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+                return
+            body = self.rfile.read(length)
+            temporary = intervals.with_name(intervals.name + ".tmp")
+            try:
+                temporary.write_bytes(body)
+                temporary.replace(intervals)
+            except OSError as exc:
+                log.warning("cannot write %s: %s", intervals, exc)
+                self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
 
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             log.debug("pypsass-view: " + format, *args)
@@ -127,6 +161,8 @@ def make_server(
             try:
                 if path == "/files.json":
                     self._send_bytes(manifest_body, "application/json", with_body)
+                elif path == "/" + INTERVALS_NAME and intervals.is_file():
+                    self._send_bytes(intervals.read_bytes(), "text/plain; charset=utf-8", with_body)
                 elif path in routes:
                     self._send_file(routes[path], with_body)
                 else:

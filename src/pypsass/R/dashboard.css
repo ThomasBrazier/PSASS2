@@ -27,6 +27,9 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .only { padding: 0 5px; font-size: 11px; color: var(--muted); }
 .region { display: flex; gap: 8px; }
 .region label { flex: 1; min-width: 0; }
+#snap-list:empty { display: none; }
+#snap-list .row { margin: 2px 0; }
+.snap-go { flex: 1; text-align: left; overflow-wrap: anywhere; }
 .note { margin: 4px 0; color: var(--muted); font-size: 12px; }
 .note.error { color: #b00020; }
 #notices p { margin: 2px 0 6px; padding: 4px 8px; background: #fff6e0; border-radius: 4px; }
@@ -58,3 +61,18 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 #help summary { cursor: pointer; font-weight: 600; color: inherit; }
 #help ul { margin: 6px 0 2px; padding-left: 18px; }
 #help li { margin: 2px 0; }
+
+/* sheets: the genome view, and the summary of the pools */
+body.summary-tab .genome-only { display: none !important; }
+#tabs { display: flex; gap: 4px; margin: 0 0 8px; border-bottom: 1px solid var(--line); }
+#tabs button { border-radius: 4px 4px 0 0; border-bottom: 0; padding: 4px 14px; }
+#tabs button[aria-selected="true"] { background: #fff; color: var(--accent); font-weight: 600;
+  border-color: var(--accent); }
+#summary table.summary { border-collapse: collapse; margin: 10px 24px 14px 0; display: inline-table;
+  vertical-align: top; min-width: 280px; }
+#summary caption { text-align: left; font-weight: 600; padding: 4px 0; }
+#summary th, #summary td { padding: 3px 10px; border-bottom: 1px solid var(--line); text-align: right; }
+#summary th[scope="row"], #summary thead th:first-child { text-align: left; font-weight: 400; }
+#summary thead th { font-weight: 600; }
+#genome-fst { font-size: 15px; margin: 10px 0; }
+#sfs-plot { max-width: 760px; }

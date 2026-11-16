@@ -1,7 +1,7 @@
 # Interactive dashboard of a pypsass run: one HTML file with its data, needing no server or internet.
 #
 # Usage: Rscript dashboard.R windows.tsv pool_specific_snps.tsv fst_sites.tsv contigs.tsv output.html
-#        n_windows n_snps n_fst assets_dir [igv.json]
+#        n_windows n_snps n_fst assets_dir [igv=igv.json] [summary=summary.json]
 # The tables hold the rows to show; n_* are the rows of the full tables, which the page states.
 # contigs.tsv has the analysed contigs in display order: contig, start, end (0-based, half-open).
 # dashboard.js and dashboard.css, in assets_dir, are inlined with plotly.js. With igv.json (contig
@@ -10,7 +10,7 @@
 
 COORDINATES = c("contig", "start", "end", "pos")
 DEFAULT_METRICS = c("fst", "pc1_female", "pc1_male", "female_snps", "male_snps", "depth_ratio_log2", "sex_linkage_score")
-SNP_METRICS = c("freq_female", "freq_male", "mapq_female", "mapq_male")
+SNP_METRICS = c("freq_female", "freq_male", "log2_freq_ratio", "mapq_female", "mapq_male")
 FST_METRICS = c("fst", "mapq_female", "mapq_male")
 
 read_table = function(path, text_columns) {
@@ -46,9 +46,15 @@ encode_table = function(rows, name, contigs, metrics, total, extra = list()) {
 read_text = function(path) readChar(path, file.size(path), useBytes = TRUE)
 
 main = function(args) {
-  if (!length(args) %in% c(9, 10)) {
+  if (length(args) < 9) {
     stop("usage: dashboard.R windows.tsv snps.tsv fst.tsv contigs.tsv output.html n_windows ",
-         "n_snps n_fst assets_dir [igv.json]")
+         "n_snps n_fst assets_dir [igv=igv.json] [summary=summary.json]")
+  }
+  extra = if (length(args) > 9) args[10:length(args)] else character()
+  extra_file = function(name) {
+    prefix = paste0(name, "=")
+    found = extra[startsWith(extra, prefix)]
+    if (length(found)) substring(found[1], nchar(prefix) + 1) else NULL
   }
   windows = read_table(args[1], "contig")
   snps = read_table(args[2], c("contig", "pool", "allele"))
@@ -57,7 +63,9 @@ main = function(args) {
   output = args[5]
   totals = as.integer(args[6:8]) # exact: decimal numbers are rounded in the JSON
   assets = args[9]
-  igv = if (length(args) == 10) jsonlite::read_json(args[10], simplifyVector = TRUE) else NULL
+  igv_file = extra_file("igv")
+  igv = if (!is.null(igv_file)) jsonlite::read_json(igv_file, simplifyVector = TRUE) else NULL
+  summary_file = extra_file("summary")
 
   window_metrics = setdiff(names(windows), COORDINATES)
   data = list(
@@ -85,6 +93,11 @@ main = function(args) {
     )
   }
   json = jsonlite::toJSON(data, na = "null", digits = I(6), auto_unbox = FALSE)
+  if (!is.null(summary_file)) {
+    # the summary is already JSON, written by pypsass: embed it as the "summary" key
+    json = paste0(sub("\\}\\s*$", "", as.character(json)), ",\"summary\":",
+                  trimws(read_text(summary_file)), "}")
+  }
   # no "<" in the JSON means that no contig name can close the script element
   json = gsub("<", "\\u003c", as.character(json), fixed = TRUE)
 
@@ -107,7 +120,7 @@ main = function(args) {
              "<title>pyPSASS dashboard</title>\n<style>")
   write_part(css)
   write_part("</style>\n</head>\n<body>\n",
-             "<aside id=\"controls\"><h1>pyPSASS</h1>\n",
+             "<aside id=\"controls\" class=\"genome-only\"><h1>pyPSASS</h1>\n",
              "<section><h2>Contigs</h2><input id=\"contig-search\" type=\"search\" ",
              "placeholder=\"Search contigs\" aria-label=\"Search contigs\">\n",
              "<div class=\"actions\"><button id=\"contigs-all\" type=\"button\">All</button>",
@@ -120,13 +133,24 @@ main = function(args) {
              "<div class=\"actions\"><button id=\"region-apply\" type=\"button\">Zoom</button>",
              "<button id=\"region-reset\" type=\"button\">Reset</button></div>\n",
              "<p id=\"region-note\" class=\"note\"></p></section>\n",
+             "<section><h2>Saved intervals <span id=\"snap-count\"></span></h2>",
+             "<div class=\"actions\"><button id=\"snap-add\" type=\"button\">Snapshot</button>",
+             "<button id=\"snap-export\" type=\"button\">Export BED</button>",
+             "<button id=\"snap-clear\" type=\"button\">Clear</button></div>\n",
+             "<p id=\"snap-note\" class=\"note\"></p>",
+             "<div id=\"snap-list\" class=\"list\"></div></section>\n",
              "<section><h2>Alignment bar</h2><label class=\"row\"><input id=\"bar-show\" type=\"checkbox\">",
              "<span>Show a vertical bar</span></label>\n",
              "<p class=\"note\">Drag it over the plots and the reads to compare positions; ",
              "double-click it to centre it.</p></section>\n",
              "<section><h2>Metrics</h2><div id=\"metric-list\"></div></section>\n",
              "</aside>\n<main>",
-             "<details id=\"help\" open><summary>How to use this dashboard</summary><ul>",
+             if (is.null(summary_file)) "" else paste0(
+               "<nav id=\"tabs\" role=\"tablist\">",
+               "<button type=\"button\" role=\"tab\" id=\"tab-genome\" aria-selected=\"true\">Genome</button>",
+               "<button type=\"button\" role=\"tab\" id=\"tab-summary\" aria-selected=\"false\">Summary</button>",
+               "</nav>\n<section id=\"summary\" hidden></section>\n"),
+             "<details id=\"help\" class=\"genome-only\" open><summary>How to use this dashboard</summary><ul>",
              "<li><b>Choose</b> contigs, region and metrics in the left panel; each metric is a panel ",
              "(hover a metric for how it is calculated).</li>",
              "<li><b>Zoom</b>: drag a box along a panel to select a region; all panels follow. ",
@@ -137,10 +161,10 @@ main = function(args) {
              "<li><b>Vertical bar</b>: tick <i>Show a vertical bar</i> in the left panel, then drag the ",
              "line across the plots and reads to compare positions; double-click it to centre it.</li>",
              "</ul></details>\n",
-             "<div id=\"notices\"></div><p id=\"message\" hidden></p>",
-             "<div id=\"plot\"></div><div id=\"align-bar\" hidden><span class=\"label\"></span></div>\n",
+             "<div id=\"notices\" class=\"genome-only\"></div><p id=\"message\" hidden></p>",
+             "<div id=\"plot\" class=\"genome-only\"></div><div id=\"align-bar\" class=\"genome-only\" hidden><span class=\"label\"></span></div>\n",
              if (is.null(igv)) "" else paste0(
-               "<section id=\"igv-panel\"><h2>Reads (IGV)</h2>\n",
+               "<section id=\"igv-panel\" class=\"genome-only\"><h2>Reads (IGV)</h2>\n",
                "<div class=\"igv-files\"><button id=\"igv-run-files\" type=\"button\" hidden>",
                "Load the reads of this run</button>\n",
                "<label class=\"file-button\">Open BAM + index",

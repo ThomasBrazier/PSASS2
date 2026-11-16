@@ -86,7 +86,7 @@ log), a line is logged every 5% instead.
 ## Outputs (in the output directory)
 
 - `windows.tsv`: one row per sliding window: `contig start end pos n_sites_used n_sites_dropped n_callable_sites fst pc1_female pc1_male pc1_var avg_het_female
-  avg_het_male pi_female pi_male female_snps male_snps depth_female depth_male avg_mapq_female avg_mapq_male prop_multiallelic_sites n_indels prop_indels prop_multimap_female prop_multimap_male rel_depth_female rel_depth_male depth_ratio_log2 sex_linkage_score`. `pos` is the window
+  avg_het_male pi_female pi_male female_snps male_snps prop_female_snps prop_male_snps ratio_male_female_snps log2_freq_ratio depth_female depth_male avg_mapq_female avg_mapq_male prop_multiallelic_sites n_indels prop_indels prop_multimap_female prop_multimap_male rel_depth_female rel_depth_male depth_ratio_log2 sex_linkage_score`. `pos` is the window
   centre. `n_sites_used`, `n_sites_dropped` and `n_callable_sites` count the window's sites (see
   [Site counts](#site-counts)).
   `pc1_female`, `pc1_male` and `pc1_var` are the loadings of each pool on the first axis of a PCA of the
@@ -99,7 +99,14 @@ log), a line is logged every 5% instead.
   `depth_ratio_log2` is `log2(rel_depth_female / rel_depth_male)` (`NA` when undefined).
   `sex_linkage_score` combines the sex signals into one signed score (see
   [Sex-linkage score](#sex-linkage-score)).
-- `pool_specific_snps.tsv`: `contig pos n_alleles pool allele freq_female freq_male mapq_female mapq_male`.
+- `summary.json`: the data of the dashboard's **Summary** sheet: per pool the uniquely mapped, multi-mapped and
+  unmapped reads, mapped and duplicate percentages and mean depth; the genome-wide Fst (`1 - Σhw/Σhb` over all
+  used sites, not an average of windows); the site counts before and after filtering (VCF records, indels and
+  other records, multiallelic SNPs, SNP sites kept, below `--min-depth`, used); and each pool's folded site
+  frequency spectrum. The SFS covers the biallelic SNPs: the reads of each site are projected to
+  `--sfs-samples` reads (default 30) by hypergeometric sampling, and sites with fewer reads in a pool are
+  skipped (counted in `sfs_skipped`). It is folded because the VCF has no ancestral allele.
+- `pool_specific_snps.tsv`: `contig pos n_alleles pool allele freq_female freq_male log2_freq_ratio mapq_female mapq_male`.
 - `fst_sites.tsv`: `contig pos n_alleles fst mapq_female mapq_male` for sites with Fst ≥ `--min-fst`.
 
 `n_alleles` is the number of alleles of the site in the VCF (REF + ALTs; 2 for a biallelic SNP).
@@ -173,6 +180,8 @@ needs a running R server.
 - **Metrics:** tick the columns of `windows.tsv`, `pool_specific_snps.tsv` and `fst_sites.tsv` to show,
   with one panel each. Missing values are gaps. Hover a metric for a short description of how it is
   calculated.
+- **Saved intervals:** with one selected contig, *Snapshot* saves the current view to a list (click an
+  entry to return to it, ✕ to remove it); *Export BED* downloads the list as a 0-based BED file.
 - **Alignment bar:** tick *Show a vertical bar* to get a black line over the plots and the reads. Drag it
   to compare positions across tracks (with one contig, it shows the position under it); double-click it
   to centre it.
@@ -290,7 +299,11 @@ those of its own pool only.
 - An allele is **specific to a pool** when it is at `--freq-het` ± `--range-het` in that pool and at
   `--freq-hom` ± `--range-hom` in the other one (REF and each ALT allele are tested; `allele` in `pool_specific_snps.tsv` is the specific allele itself,
   so a multiallelic site can give a row per allele). Window columns
-  `female_snps` / `male_snps` count such sites.
+  `female_snps` / `male_snps` count such sites. `prop_female_snps` / `prop_male_snps` divide those counts by
+  `n_sites_used` (the window's SNPs), and `ratio_male_female_snps` is `male_snps / female_snps`
+  (each `NA` when its denominator is 0). `log2_freq_ratio` is `log2(male frequency / female frequency)` of
+  each specific allele in `pool_specific_snps.tsv` (`NA` if either is 0); in `windows.tsv` it is the log2 of the
+  summed male over the summed female frequencies of the window's specific alleles (`NA` without any, or if a sum is 0).
 
 ### Sex-linkage score
 
