@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import math
 import multiprocessing
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Executor, ProcessPoolExecutor, as_completed
@@ -23,7 +25,7 @@ from .bam import (
     parse_region,
     scan_bam,
 )
-from .counts import INDEL, MULTIALLELIC_SNP, ContigCounts, InputError, RecordKinds
+from .counts import INDEL, MULTIALLELIC_SNP, OTHER, ContigCounts, InputError, RecordKinds
 from .figures import IgvInfo, check_r, render_dashboard, render_figures
 from .mask import BedMask
 from .progress import Progress
@@ -49,6 +51,7 @@ class Params:
     min_fst: float = 0.1
     min_map_quality: int = 0
     figure_contigs: int = 20
+    sfs_samples: int = 30
 
     def __post_init__(self) -> None:
         if self.min_depth < 2:
@@ -69,6 +72,8 @@ class Params:
                 raise InputError(f"--{name.replace('_', '-')} must be MIN,MAX with MIN not above MAX")
         if self.min_map_quality < 0:
             raise InputError("--min-map-quality must not be negative")
+        if self.sfs_samples < 2:
+            raise InputError("--sfs-samples must be at least 2")
         if self.figure_contigs < 0:
             raise InputError("--figure-contigs must not be negative")
 
@@ -171,13 +176,17 @@ def site_stats(counts: ContigCounts, p: Params) -> SiteStats:
 
 MAPQ_COLUMNS = ["mapq_female", "mapq_male"]
 SNP_COLUMNS = [
-    "contig", "pos", "n_alleles", "pool", "allele", "freq_female", "freq_male", *MAPQ_COLUMNS,
+    "contig", "pos", "n_alleles", "pool", "allele", "freq_female", "freq_male", "log2_freq_ratio", *MAPQ_COLUMNS,
 ]  # fmt: skip
 FST_COLUMNS = ["contig", "pos", "n_alleles", "fst", *MAPQ_COLUMNS]
 
 
 def snp_frame(s: SiteStats, mapq_f: np.ndarray, mapq_m: np.ndarray) -> pd.DataFrame:
     """Pool-specific SNPs: one row per (site, specific allele), with the sites' mean MAPQ."""
+    def log2_ratio(f: np.ndarray, m: np.ndarray) -> np.ndarray:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.where((f > 0) & (m > 0), np.log2(m / f), np.nan)
+
     rows = [
         pd.DataFrame(
             {
@@ -188,6 +197,7 @@ def snp_frame(s: SiteStats, mapq_f: np.ndarray, mapq_m: np.ndarray) -> pd.DataFr
                 "allele": s.alleles[mask, k],
                 "freq_female": s.freq_f[mask, k],
                 "freq_male": s.freq_m[mask, k],
+                "log2_freq_ratio": log2_ratio(s.freq_f[mask, k], s.freq_m[mask, k]),
                 "mapq_female": mapq_f[mask],
                 "mapq_male": mapq_m[mask],
             }
@@ -313,8 +323,13 @@ def window_frame(
     is the denominator of the average heterozygosities, of the multiallelic proportion and of
     the indel proportion. ``kinds`` classifies every VCF record of the range, whether or not it
     is analysed: multiallelic SNPs and indels are counted on it, on the callable bases.
+
+    ``prop_female_snps``/``prop_male_snps`` are the pool-specific SNP counts over
+    ``n_sites_used``, and ``ratio_male_female_snps`` is ``male_snps / female_snps``; each is NaN
+    when its denominator is 0. ``log2_freq_ratio`` is log2 of the summed male over the summed
+    female frequencies of the window's pool-specific alleles (NaN without them, or if a sum is 0).
     """
-    starts = np.arange(lo, hi if starts_end is None else min(starts_end, hi), p.output_resolution)
+    starts =np.arange(lo, hi if starts_end is None else min(starts_end, hi), p.output_resolution)
     ends = np.minimum(starts + p.window_size, hi)
     if masked is None:
         masked = np.zeros(hi - lo, dtype=bool)
@@ -323,6 +338,7 @@ def window_frame(
         zeros = np.zeros(0)
         hw, hb, nsite, sf, sm, het_f, het_m = (zeros,) * 7
         pca_sums = [zeros] * 6
+        spec_freq_f = spec_freq_m = zeros
     else:
         pos0 = stats.pos - 1
         # unusable sites (nan) contribute nothing to the window sums
@@ -331,6 +347,12 @@ def window_frame(
         sf, sm = stats.female_specific.astype(float), stats.male_specific.astype(float)
         het_f, het_m = stats.het_f, stats.het_m
         pca_sums = _pca_site_sums(stats, hb > 0)
+        # frequencies of the alleles specific to either pool, summed per site
+        any_spec = np.zeros(stats.freq_f.shape, dtype=bool)
+        for mask_k in ((k, m) for (_, k), m in stats.spec.items()):
+            any_spec[:, mask_k[0]] |= mask_k[1]
+        spec_freq_f = np.where(any_spec, np.nan_to_num(stats.freq_f), 0.0).sum(axis=1)
+        spec_freq_m = np.where(any_spec, np.nan_to_num(stats.freq_m), 0.0).sum(axis=1)
     i, j = np.searchsorted(pos0, starts, "left"), np.searchsorted(pos0, ends, "left")
 
     def wsum(x: np.ndarray) -> np.ndarray:
@@ -338,6 +360,10 @@ def window_frame(
         return c[j] - c[i]
 
     sum_hw, sum_hb, n_sites_used = wsum(hw), wsum(hb), wsum(nsite)
+    female_snps, male_snps = wsum(sf), wsum(sm)
+    freq_ratio = _ratio_or_nan(wsum(spec_freq_m), wsum(spec_freq_f))
+    with np.errstate(divide="ignore"):
+        log2_freq_ratio = np.where(freq_ratio > 0, np.log2(freq_ratio), np.nan)
     # SNP sites of the window left out of the statistics: below min depth, or no difference
     n_sites_dropped = (j - i) - n_sites_used
     pc1_female, pc1_male, pc1_var = _pool_axes(n_sites_used, *(wsum(x) for x in pca_sums))
@@ -419,8 +445,12 @@ def window_frame(
             "avg_het_male": avg_het(het_m),
             "pi_female": diversity(depth_f, het_f),
             "pi_male": diversity(depth_m, het_m),
-            "female_snps": wsum(sf).astype(int),
-            "male_snps": wsum(sm).astype(int),
+            "female_snps": female_snps.astype(int),
+            "male_snps": male_snps.astype(int),
+            "prop_female_snps": _ratio_or_nan(female_snps, n_sites_used),
+            "prop_male_snps": _ratio_or_nan(male_snps, n_sites_used),
+            "ratio_male_female_snps": _ratio_or_nan(male_snps, female_snps),
+            "log2_freq_ratio": log2_freq_ratio,
             "depth_female": mean_depth(depth_f),
             "depth_male": mean_depth(depth_m),
             "avg_mapq_female": mean_mapq(mapq_f),
@@ -496,6 +526,7 @@ class Outputs:
     figures: Path | None
     dashboard: Path | None
     qc: Path
+    summary: Path
     dashboard_files: Path | None = None  # the BAM and VCF files, for pypsass-view
 
 
@@ -689,6 +720,107 @@ class DepthSums:
         }
 
 
+def sfs_projection(counts: np.ndarray, depth: np.ndarray, n: int) -> np.ndarray:
+    """Folded site frequency spectrum, by hypergeometric projection of read counts to ``n``.
+
+    ``counts`` are the read counts of one allele and ``depth`` the total reads of the sites, which
+    must be at least ``n``. Each site spreads one unit over the bins ``0..n // 2`` (the number of
+    reads of the minor allele among ``n`` reads drawn without replacement). Return the sums over
+    the sites, in ``n // 2 + 1`` bins.
+    """
+    out = np.zeros(n // 2 + 1)
+    if len(counts) == 0:
+        return out
+    pairs, multiplicity = np.unique(
+        np.column_stack([counts, depth]).astype(np.int64), axis=0, return_counts=True
+    )
+    for (k, d), times in zip(pairs, multiplicity, strict=True):
+        k, d = int(k), int(d)
+        lo, hi = max(0, n - (d - k)), min(n, k)
+        pmf = np.zeros(n + 1)
+        for x in range(lo, hi + 1):
+            pmf[x] = math.exp(
+                _log_choose(k, x) + _log_choose(d - k, n - x) - _log_choose(d, n)
+            )
+        folded = pmf + pmf[::-1]
+        folded = folded[: n // 2 + 1]
+        if n % 2 == 0:
+            folded[n // 2] /= 2  # the middle bin was counted twice
+        out += times * folded
+    return out
+
+
+def _log_choose(n: int, k: int) -> float:
+    return math.lgamma(n + 1) - math.lgamma(k + 1) - math.lgamma(n - k + 1)
+
+
+@dataclass
+class GenomeSums:
+    """Genome-wide sums of one chunk: Fst terms, site counts and the pools' folded SFS."""
+
+    sum_hw: float
+    sum_hb: float
+    n_records: int  # VCF records, whatever their kind
+    n_snps: int  # biallelic SNP sites kept for the analysis
+    n_multiallelic: int
+    n_indels: int
+    n_other: int
+    n_below_min_depth: int  # kept SNP sites below --min-depth in a pool
+    n_usable: int  # sites in the Fst
+    sfs_female: np.ndarray
+    sfs_male: np.ndarray
+    sfs_skipped_female: int  # biallelic sites below the SFS sample size, per pool
+    sfs_skipped_male: int
+
+    def __add__(self, other: GenomeSums) -> GenomeSums:
+        return GenomeSums(
+            self.sum_hw + other.sum_hw,
+            self.sum_hb + other.sum_hb,
+            self.n_records + other.n_records,
+            self.n_snps + other.n_snps,
+            self.n_multiallelic + other.n_multiallelic,
+            self.n_indels + other.n_indels,
+            self.n_other + other.n_other,
+            self.n_below_min_depth + other.n_below_min_depth,
+            self.n_usable + other.n_usable,
+            self.sfs_female + other.sfs_female,
+            self.sfs_male + other.sfs_male,
+            self.sfs_skipped_female + other.sfs_skipped_female,
+            self.sfs_skipped_male + other.sfs_skipped_male,
+        )
+
+
+def genome_sums(
+    counts: ContigCounts | None, stats: SiteStats | None, kinds: RecordKinds | None,
+    c1: int, p: Params,
+) -> GenomeSums:  # fmt: skip
+    """The chunk's genome-wide sums over its own sites (position up to ``c1``)."""
+    n_bins = p.sfs_samples // 2 + 1
+    sums = GenomeSums(0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, np.zeros(n_bins), np.zeros(n_bins), 0, 0)
+    if kinds is not None and len(kinds) > 0:
+        kind = kinds.kind[kinds.pos <= c1]
+        sums.n_records = len(kind)
+        sums.n_multiallelic = int((kind == MULTIALLELIC_SNP).sum())
+        sums.n_indels = int((kind == INDEL).sum())
+        sums.n_other = int((kind == OTHER).sum())
+    if counts is None or stats is None:
+        return sums
+    own = stats.pos <= c1
+    sums.n_snps = int(own.sum())
+    ok = (counts.female_depth >= p.min_depth) & (counts.male_depth >= p.min_depth)
+    sums.n_below_min_depth = int((own & ~ok).sum())
+    usable = own & ~np.isnan(stats.hb)
+    sums.n_usable = int(usable.sum())
+    sums.sum_hw, sums.sum_hb = float(stats.hw[usable].sum()), float(stats.hb[usable].sum())
+    biallelic = own & (stats.n_alleles == 2)
+    for pool, table in (("female", counts.female), ("male", counts.male)):
+        depth = table.sum(axis=1)
+        eligible = biallelic & (depth >= p.sfs_samples)
+        setattr(sums, f"sfs_skipped_{pool}", int((biallelic & ~eligible).sum()))
+        setattr(sums, f"sfs_{pool}", sfs_projection(table[eligible, 0], depth[eligible], p.sfs_samples))
+    return sums
+
+
 @dataclass(frozen=True)
 class ChunkResult:
     windows: pd.DataFrame
@@ -696,6 +828,7 @@ class ChunkResult:
     reads: tuple[ReadCounts, ReadCounts]  # (female, male) reads starting in [c0, c1)
     snps: pd.DataFrame | None  # None when the chunk has no pool-specific SNP
     fst_sites: pd.DataFrame | None  # None when the chunk has no VCF site
+    genome: GenomeSums
 
 
 def _chunk_tasks(
@@ -759,8 +892,10 @@ def _analyse_chunk(task: ChunkTask) -> ChunkResult:
     )  # fmt: skip
     depth = _depth_sums(c1 - c0, masked, female.depth, male.depth)
     reads = (female.reads, male.reads)
+    sorted_counts = counts.sorted() if counts is not None else None  # the order of ``stats``
+    genome = genome_sums(sorted_counts, stats, kinds, c1, params)
     if stats is None:
-        return ChunkResult(windows, depth, reads, snps=None, fst_sites=None)
+        return ChunkResult(windows, depth, reads, snps=None, fst_sites=None, genome=genome)
     sites_f, sites_m = site_mapq(stats.pos, c0, female.mapq), site_mapq(stats.pos, c0, male.mapq)
     snps = snp_frame(stats, sites_f, sites_m)
     fst_sites = fst_frame(stats, params.min_fst, sites_f, sites_m)
@@ -774,6 +909,7 @@ def _analyse_chunk(task: ChunkTask) -> ChunkResult:
         # an empty SNP table would make the concatenated columns non-numeric
         snps=snps if len(snps) > 0 else None,
         fst_sites=fst_sites,
+        genome=genome,
     )
 
 
@@ -874,6 +1010,7 @@ def _output_paths(output_dir: Path, plot: bool) -> Outputs:
         figures=output_dir / "figure" if plot else None,
         dashboard=output_dir / DASHBOARD_NAME if plot else None,
         qc=output_dir / "qc_report.txt",
+        summary=output_dir / "summary.json",
         dashboard_files=output_dir / FILES_NAME if plot else None,
     )
 
@@ -888,6 +1025,7 @@ def _render_graphics(
     params: Params,
     region: str | None,
     igv: IgvInfo | None = None,
+    summary: dict[str, Any] | None = None,
 ) -> None:
     """Render the figures and the dashboard; one failing must not cost the other."""
     failures = []
@@ -900,11 +1038,62 @@ def _render_graphics(
             failures.append(str(exc))
     if out.dashboard is not None:
         try:
-            render_dashboard(out.windows, out.snps, out.fst_sites, bounds, out.dashboard, igv=igv)
+            render_dashboard(
+                out.windows, out.snps, out.fst_sites, bounds, out.dashboard,
+                igv=igv, summary=summary,
+            )  # fmt: skip
         except InputError as exc:
             failures.append(str(exc))
     if failures:
         raise InputError("\n".join(failures))
+
+
+def _round_or_none(x: float) -> float | None:
+    return None if x is None or not np.isfinite(x) else float(x)
+
+
+def build_summary(
+    reads: dict[str, ReadCounts],
+    depth_rows: pd.DataFrame,
+    genome: GenomeSums,
+    params: Params,
+) -> dict[str, Any]:
+    """The per-pool mapping statistics, genome-wide Fst, site counts and SFS, as plain JSON data."""
+    pools = {}
+    for pool, c in reads.items():
+        unmasked = depth_rows["bases"] - depth_rows["masked_bases"]
+        total_depth = np.nansum(depth_rows[f"{pool}_mean_depth"] * unmasked)
+        sfs = getattr(genome, f"sfs_{pool}")
+        pools[pool] = {
+            "uniquely_mapped": c.unique,
+            "multi_mapped": c.multi,
+            "unmapped": c.unmapped,
+            "total": c.total,
+            "mapped_pct": _round_or_none(100 * c.mapped / c.total if c.total else np.nan),
+            "duplicates": c.duplicates,
+            "duplicates_pct": _round_or_none(_duplicate_pct(c)),
+            "mean_depth": _round_or_none(
+                total_depth / unmasked.sum() if unmasked.sum() else np.nan
+            ),
+            "sfs": (sfs / sfs.sum() if sfs.sum() > 0 else sfs).tolist(),
+            "sfs_sites": float(sfs.sum()),
+            "sfs_skipped": getattr(genome, f"sfs_skipped_{pool}"),
+        }
+    return {
+        "pools": pools,
+        "fst": _round_or_none(1 - genome.sum_hw / genome.sum_hb) if genome.sum_hb > 0 else None,
+        "sites": {
+            "vcf_records": genome.n_records,
+            "snps": genome.n_snps,
+            "multiallelic_snps": genome.n_multiallelic,
+            "indels": genome.n_indels,
+            "other": genome.n_other,
+            "below_min_depth": genome.n_below_min_depth,
+            "usable": genome.n_usable,
+        },
+        "min_depth": params.min_depth,
+        "sfs_samples": params.sfs_samples,
+    }
 
 
 def run_analysis(
@@ -967,6 +1156,10 @@ def run_analysis(
         previous = depth.get(task.contig)
         depth[task.contig] = result.depth if previous is None else previous + result.depth
     depth_rows = pd.DataFrame([sums.row(contig) for contig, sums in depth.items()])
+    genome = results[0].genome
+    for result in results[1:]:
+        genome = genome + result.genome
+    summary = build_summary(reads, depth_rows, genome, params)
 
     output_dir.mkdir(parents=True, exist_ok=True)
     out = _output_paths(output_dir, plot)
@@ -974,8 +1167,9 @@ def run_analysis(
     _write_tsv(snps, out.snps)
     _write_tsv(fst_sites, out.fst_sites)
     write_qc_report(out.qc, reads, depth_rows, region, mask)
+    out.summary.write_text(json.dumps(summary, indent=1))
     if out.dashboard_files is not None:
         write_dashboard_files(out.dashboard_files, female_bam, male_bam, vcf)
     igv = IgvInfo(lengths, female_bam.name, male_bam.name, vcf.name, params.min_map_quality)
-    _render_graphics(out, bounds, params, region, igv)
+    _render_graphics(out, bounds, params, region, igv, summary)
     return out

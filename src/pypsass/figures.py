@@ -175,11 +175,13 @@ def render_dashboard(
     max_rows: int = DASHBOARD_MAX_ROWS,
     max_windows: int = DASHBOARD_MAX_WINDOWS,
     igv: IgvInfo | None = None,
+    summary: Mapping[str, object] | None = None,
 ) -> None:
     """Write the interactive dashboard, one HTML file holding its data and code.
 
     With ``igv``, the dashboard gets an IGV panel showing the reads of BAM files opened in the
-    browser.
+    browser. With ``summary`` (the content of ``summary.json``), it gets a second sheet with the
+    mapping and genome statistics of the pools, the genome-wide Fst and the site frequency spectra.
     """
     log.info("building the dashboard")
     with tempfile.TemporaryDirectory() as tmp:
@@ -189,10 +191,14 @@ def render_dashboard(
         windows, n_windows = _cap_table(windows_tsv, directory, max_windows)
         snps, n_snps = _cap_table(snps_tsv, directory, max_rows)
         fst, n_fst = _cap_table(fst_tsv, directory, max_rows, by="fst")
-        igv_args = []
+        # optional trailing arguments, each a "name=path" pair read by dashboard.R
+        extra_args = []
         if igv is not None:
             _write_igv(directory / "igv.json", igv)
-            igv_args = [str(directory / "igv.json")]
+            extra_args.append(f"igv={directory / 'igv.json'}")
+        if summary is not None:
+            (directory / "summary.json").write_text(json.dumps(summary))
+            extra_args.append(f"summary={directory / 'summary.json'}")
         result = _run(
             [
                 _rscript(),
@@ -207,7 +213,7 @@ def render_dashboard(
                 str(n_snps),
                 str(n_fst),
                 str(_DASHBOARD_SCRIPT.parent),
-                *igv_args,
+                *extra_args,
             ]
         )
     if result.returncode != 0:

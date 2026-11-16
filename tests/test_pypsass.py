@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import argparse
+import json
 import numpy as np
 import pandas as pd
 import pysam
@@ -12,6 +13,7 @@ from pypsass.analysis import (
     add_sex_linkage_score,
     check_same_contigs,
     run_analysis,
+    sfs_projection,
     site_stats,
     window_frame,
 )
@@ -161,6 +163,13 @@ def test_window_frame(pool_vcf):
     assert len(w) == 1
     row = w.iloc[0]
     assert (row.n_sites_used, row.female_snps, row.male_snps) == (4, 2, 1)
+    assert row.prop_female_snps == pytest.approx(0.5)
+    assert row.prop_male_snps == pytest.approx(0.25)
+    assert row.ratio_male_female_snps == pytest.approx(0.5)
+    # specific alleles of the window: female at 0.5 / male at 1 (female-specific), and the reverse
+    sum_f = sum(np.nansum(s.freq_f[m, k]) for (_, k), m in s.spec.items() if m.any())
+    sum_m = sum(np.nansum(s.freq_m[m, k]) for (_, k), m in s.spec.items() if m.any())
+    assert row.log2_freq_ratio == pytest.approx(np.log2(sum_m / sum_f))
     # the 5th site (pos 20) is below min depth in the female pool
     assert row.n_sites_dropped == 1
     assert row.n_callable_sites == 40
@@ -754,8 +763,8 @@ def test_mapq_outputs(bams, pool_vcf, tmp_path):
     assert np.isnan(snps.set_index("pos").loc[30, "mapq_female"])  # no female read at pos 30
     # numbers keep their format although chr2 has no pool-specific SNP
     lines = out.snps.read_text().splitlines()
-    assert "chr1\t5\t2\tfemale\tA\t0.5\t1\t32.5\t60" in lines
-    assert "chr1\t30\t3\tfemale\tG\t0.5\t1\tNA\t60" in lines
+    assert "chr1\t5\t2\tfemale\tA\t0.5\t1\t1\t32.5\t60" in lines
+    assert "chr1\t30\t3\tfemale\tG\t0.5\t1\t1\tNA\t60" in lines
 
 
 def test_mapq_uses_min_map_quality(bams, pool_vcf, tmp_path):
@@ -1156,3 +1165,49 @@ def test_vcf_indel_and_multiallelic_metrics(tmp_path):
     row = pd.read_csv(masked.windows, sep="\t").set_index("contig").loc["chr1"]
     assert row.n_indels == 0
     assert row.n_callable_sites == 40
+
+
+def test_sfs_projection():
+    # a site read exactly n times is a point mass on its minor allele count
+    out = sfs_projection(np.array([20, 10, 7]), np.array([20, 20, 20]), 20)
+    assert out.sum() == pytest.approx(3)
+    assert out[0] == pytest.approx(1) and out[10] == pytest.approx(1) and out[7] == pytest.approx(1)
+    # 3 of 4 reads projected to 2 reads: P(0)=0, P(1)=3/6, P(2)=3/6 -> folded bins 3/6, 3/6
+    folded = sfs_projection(np.array([3]), np.array([4]), 2)
+    assert folded == pytest.approx([0.5, 0.5])
+    # odd sample size: bins 0..n // 2, each site spreading one unit
+    assert sfs_projection(np.array([5, 1]), np.array([9, 9]), 5).sum() == pytest.approx(2)
+    assert sfs_projection(np.array([], int), np.array([], int), 4).tolist() == [0, 0, 0]
+
+
+def test_summary(bams, pool_vcf, tmp_path):
+    params = Params(min_depth=2, window_size=50, output_resolution=50, sfs_samples=20)
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", params, plot=False)
+    s = json.loads(out.summary.read_text())
+    assert s["sfs_samples"] == 20 and s["min_depth"] == 2
+    sites = s["sites"]
+    assert sites["vcf_records"] == 6 and sites["snps"] == 6 and sites["multiallelic_snps"] == 1
+    assert sites["indels"] == 0 and sites["other"] == 0
+    reads = pd.read_csv(out.qc, sep="\t", skiprows=3, nrows=2)
+    for pool, row in zip(("female", "male"), reads.itertuples(), strict=True):
+        assert s["pools"][pool]["uniquely_mapped"] == row.uniquely_mapped
+        assert s["pools"][pool]["total"] == row.total
+    # biallelic sites read at least 20 times: 4 in the female pool (pos 20 has 6), 5 in the male one
+    assert s["pools"]["female"]["sfs_sites"] == pytest.approx(4)
+    assert s["pools"]["female"]["sfs_skipped"] == 1
+    assert s["pools"]["male"]["sfs_sites"] == pytest.approx(5)
+    male = s["pools"]["male"]["sfs"]
+    assert len(male) == 11
+    assert male[0] == pytest.approx(0.4) and male[10] == pytest.approx(0.6)
+    # genome-wide Fst: ratio of sums over the used sites
+    hw = hb = 0.0
+    for t in read_vcf_counts(pool_vcf, "F", "M"):
+        st = site_stats(t, params)
+        usable = ~np.isnan(st.hb)
+        hw, hb = hw + st.hw[usable].sum(), hb + st.hb[usable].sum()
+    assert s["fst"] == pytest.approx(1 - hw / hb)
+
+
+def test_sfs_samples_validation():
+    with pytest.raises(InputError, match="--sfs-samples"):
+        Params(sfs_samples=1)

@@ -99,6 +99,14 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--range-hom", type=frequency_range, default=D.range_hom)
     a.add_argument("--min-fst", type=float, default=D.min_fst)
     a.add_argument("--min-map-quality", type=int, default=D.min_map_quality)
+    a.add_argument(
+        "--sfs-samples",
+        type=int,
+        default=D.sfs_samples,
+        help="number of reads each site is projected to for the folded site frequency spectrum "
+        "of the dashboard's Summary sheet; sites with fewer reads in a pool are skipped "
+        "(default: %(default)s)",
+    )
     return p
 
 
@@ -117,6 +125,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             min_fst=args.min_fst,
             min_map_quality=args.min_map_quality,
             figure_contigs=args.figure_contigs,
+            sfs_samples=args.sfs_samples,
         )
         out = run_analysis(
             args.vcf,
@@ -136,7 +145,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except InputError as exc:
         print(f"pypsass: error: {exc}", file=sys.stderr)
         return 1
-    for path in (out.windows, out.snps, out.fst_sites, out.qc, out.figures, out.dashboard):
+    for path in (out.windows, out.snps, out.fst_sites, out.qc, out.summary, out.figures, out.dashboard):
         if path is not None:
             print(f"pypsass: wrote {path}", file=sys.stderr)
     if out.dashboard is not None and args.view is not None:
