@@ -124,6 +124,16 @@
     };
   }
 
+  // Female-specific SNPs in excess (positive) in the female colour, male-specific (negative) in
+  // the male one, no difference in grey; the line joining the windows stays neutral.
+  function signedTrace(values, axis, mode) {
+    const t = trace(values, axis, COLORS.ink, "", mode);
+    const tone = (color, odd) => (mode === "markers" && odd ? ALTERNATE[color] : color);
+    t.marker.color = values.y.map((y, i) =>
+      tone(y > 0 ? COLORS.female : y < 0 ? COLORS.male : COLORS.ink, values.odd[i]));
+    return t;
+  }
+
   function windowColor(metric) {
     if (/(^|_)female(_|$)/.test(metric)) return COLORS.female;
     if (/(^|_)male(_|$)/.test(metric)) return COLORS.male;
@@ -133,7 +143,9 @@
   function tracesOf(key, metric, axis, contigs, offsets, seenPools) {
     if (key === "windows") {
       const mode = contigs.length === 1 ? "lines+markers" : "markers";
-      return [trace(points(key, "", metric, contigs, offsets), axis, windowColor(metric), "", mode)];
+      const values = points(key, "", metric, contigs, offsets);
+      if (metric === "diff_female_male_snps") return [signedTrace(values, axis, mode)];
+      return [trace(values, axis, windowColor(metric), "", mode)];
     }
     if (key === "snps") {
       return ["female", "male"].map((pool) => {
@@ -639,7 +651,8 @@
   }
 
   // Served over http (pypsass-view), the list lives in the run's pypsass_intervals.bed;
-  // opened from disk, it only lasts until the page is closed, and Export BED is the way to keep it.
+  // opened from disk, it is kept in the browser's localStorage, under a key of the run's contigs
+  // (pages opened from disk can share one storage), and Export BED is the way to get a file.
   const INTERVALS_FILE = "pypsass_intervals.bed";
   const served = location.protocol === "http:" || location.protocol === "https:";
   let loaded = !served;
@@ -683,8 +696,37 @@
     return true;
   };
 
+  function storageKey() {
+    const text = data.contigs.name.map((n, i) => `${n}:${data.contigs.end[i]}`).join("|");
+    let h = 0;
+    for (const c of text) h = (Math.imul(h, 31) + c.codePointAt(0)) | 0;
+    return "pypsass:intervals:" + (h >>> 0).toString(36);
+  }
+
+  function persistLocal() {
+    const note = element("snap-note");
+    try {
+      if (saved.length) localStorage.setItem(storageKey(), bedText());
+      else localStorage.removeItem(storageKey());
+      note.textContent = saved.length ? "Kept in this browser; Export BED for a file." : "";
+    } catch {
+      note.textContent = "Could not keep the list across reloads: Export BED keeps it.";
+    }
+  }
+
+  function loadLocal() {
+    try {
+      const text = localStorage.getItem(storageKey());
+      if (text) parseBed(text).forEach(addUnique);
+    } catch {
+      // storage blocked: the list stays in the page
+    }
+    renderSaved();
+  }
+
   function persist() {
-    if (!served || !loaded) return;
+    if (!served) return persistLocal();
+    if (!loaded) return;
     const body = bedText();
     writing = writing
       .then(() => fetch(INTERVALS_FILE, { method: "PUT", body, headers: { "Content-Type": "text/plain" } }))
@@ -785,6 +827,22 @@
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // Add the intervals of a BED file (e.g. a list exported earlier) to the saved ones, skipping
+  // duplicates and the contigs this run does not have.
+  async function importBed(file) {
+    if (!file) return;
+    const note = element("snap-note");
+    const found = parseBed(await file.text());
+    const usable = found.filter((s) => s.segments.every((g) => data.contigs.name.includes(g.chr)));
+    const added = usable.filter(addUnique).length;
+    renderSaved();
+    persist();
+    const skipped = found.length - usable.length;
+    note.textContent =
+      `Imported ${added} of ${found.length} interval${found.length === 1 ? "" : "s"}` +
+      (skipped ? ` (${skipped} on contigs not in this run)` : "") + ".";
   }
 
   const sameLocus = (a, b) =>
@@ -905,6 +963,7 @@
       prop_female_snps: "Female-specific SNPs over the SNPs used in the window (NA without used sites).",
       prop_male_snps: "Male-specific SNPs over the SNPs used in the window (NA without used sites).",
       ratio_male_female_snps: "Male-specific SNPs divided by female-specific SNPs (NA without female-specific SNPs).",
+      diff_female_male_snps: "Female-specific minus male-specific SNPs of the window: 0 no difference, negative male-biased, positive female-biased.",
       depth_female: "Female pool read depth over the window.",
       depth_male: "Male pool read depth over the window.",
       avg_mapq_female: "Mean mapping quality of the female pool's read bases in the window.",
@@ -1232,13 +1291,19 @@
   element("region-reset").addEventListener("click", resetRegion);
   element("snap-add").addEventListener("click", addSnapshot);
   element("snap-export").addEventListener("click", exportBed);
+  element("snap-import").addEventListener("click", () => element("snap-file").click());
+  element("snap-file").addEventListener("change", (event) => {
+    importBed(event.target.files[0]);
+    event.target.value = ""; // the same file can be chosen again
+  });
   element("snap-clear").addEventListener("click", () => {
     saved.length = 0;
     renderSaved();
     persist();
   });
   renderSaved();
-  loadSaved();
+  if (served) loadSaved();
+  else loadLocal();
   Plotly.newPlot(plot, [], {});
   setupBar();
   plot.on("plotly_relayout", onRelayout);

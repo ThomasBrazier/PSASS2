@@ -319,7 +319,8 @@ def window_frame(
 
     ``prop_female_snps``/``prop_male_snps`` are the pool-specific SNP counts over
     ``n_sites_used``, and ``ratio_male_female_snps`` is ``male_snps / female_snps``; each is NaN
-    when its denominator is 0.
+    when its denominator is 0. ``diff_female_male_snps`` is ``female_snps - male_snps``: 0 for no
+    difference, negative for a male bias and positive for a female bias.
     """
     starts =np.arange(lo, hi if starts_end is None else min(starts_end, hi), p.output_resolution)
     ends = np.minimum(starts + p.window_size, hi)
@@ -432,6 +433,7 @@ def window_frame(
             "prop_female_snps": _ratio_or_nan(female_snps, n_sites_used),
             "prop_male_snps": _ratio_or_nan(male_snps, n_sites_used),
             "ratio_male_female_snps": _ratio_or_nan(male_snps, female_snps),
+            "diff_female_male_snps": (female_snps - male_snps).astype(int),
             "depth_female": mean_depth(depth_f),
             "depth_male": mean_depth(depth_m),
             "avg_mapq_female": mean_mapq(mapq_f),

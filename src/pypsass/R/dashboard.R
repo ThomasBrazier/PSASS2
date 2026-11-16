@@ -136,6 +136,8 @@ main = function(args) {
              "<section><h2>Saved intervals <span id=\"snap-count\"></span></h2>",
              "<div class=\"actions\"><button id=\"snap-add\" type=\"button\">Snapshot</button>",
              "<button id=\"snap-export\" type=\"button\">Export BED</button>",
+             "<button id=\"snap-import\" type=\"button\">Import BED</button>",
+             "<input id=\"snap-file\" type=\"file\" accept=\".bed,.txt,text/plain\" hidden>",
              "<button id=\"snap-clear\" type=\"button\">Clear</button></div>\n",
              "<p id=\"snap-note\" class=\"note\"></p>",
              "<div id=\"snap-list\" class=\"list\"></div></section>\n",

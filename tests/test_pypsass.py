@@ -166,6 +166,7 @@ def test_window_frame(pool_vcf):
     assert row.prop_female_snps == pytest.approx(0.5)
     assert row.prop_male_snps == pytest.approx(0.25)
     assert row.ratio_male_female_snps == pytest.approx(0.5)
+    assert row.diff_female_male_snps == 1  # 2 female - 1 male: female bias
     # the 5th site (pos 20) is below min depth in the female pool
     assert row.n_sites_dropped == 1
     assert row.n_callable_sites == 40

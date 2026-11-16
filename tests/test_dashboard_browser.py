@@ -257,6 +257,45 @@ def test_snapshots_are_listed_restored_and_exported_as_bed(page, tmp_path):
     assert page.page.is_disabled("#snap-export")
 
 
+def test_snapshots_survive_a_reload(page):
+    page.only("Chr1")
+    page.page.click("#snap-add")
+    page.page.fill("#region-start", "100")
+    page.page.fill("#region-end", "200")
+    page.page.click("#region-apply")
+    page.settle()
+    page.page.click("#snap-add")
+    labels = page.page.locator("#snap-list .snap-go").all_inner_texts()
+    assert len(labels) == 2
+    page.page.reload()
+    page.ready()
+    assert page.page.locator("#snap-list .snap-go").all_inner_texts() == labels
+    page.page.locator("#snap-list .snap-del").first.click()
+    page.page.reload()
+    page.ready()
+    assert page.page.locator("#snap-list .snap-go").all_inner_texts() == labels[1:]
+    page.page.click("#snap-clear")
+    page.page.reload()
+    page.ready()
+    assert page.page.locator("#snap-list .snap-go").count() == 0
+
+
+def test_bed_import_adds_intervals(page, tmp_path):
+    page.only("Chr1")
+    page.page.click("#snap-add")
+    first = page.page.locator("#snap-list .snap-go").all_inner_texts()
+    bed = tmp_path / "in.bed"
+    bed.write_text("Chr1\t0\t10\nChr1\t100\t200\nnot_a_contig\t0\t5\n")
+    page.page.set_input_files("#snap-file", str(bed))
+    page.page.wait_for_function("document.querySelectorAll('#snap-list .snap-go').length >= 3")
+    labels = page.page.locator("#snap-list .snap-go").all_inner_texts()
+    assert labels[0] == first[0] and "Chr1:1-10" in labels and "Chr1:101-200" in labels
+    assert "not in this run" in page.page.inner_text("#snap-note")
+    page.page.set_input_files("#snap-file", str(bed))  # duplicates are not added twice
+    page.page.wait_for_function("document.querySelector('#snap-note').textContent.includes('Imported 0')")
+    assert page.page.locator("#snap-list .snap-go").count() == len(labels)
+
+
 def test_snapshot_of_several_contigs_is_cut_by_contig(page, tmp_path):
     page.page.click("#snap-add")  # all the contigs, in full
     page.page.evaluate(

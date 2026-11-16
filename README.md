@@ -87,7 +87,7 @@ log), a line is logged every 5% instead.
 ## Outputs (in the output directory)
 
 - `windows.tsv`: one row per sliding window: `contig start end pos n_sites_used n_sites_dropped n_callable_sites fst pc1_female pc1_male pc1_var avg_het_female
-  avg_het_male pi_female pi_male female_snps male_snps prop_female_snps prop_male_snps ratio_male_female_snps depth_female depth_male avg_mapq_female avg_mapq_male prop_multiallelic_sites n_indels prop_indels prop_multimap_female prop_multimap_male rel_depth_female rel_depth_male depth_ratio_log2 sex_linkage_score`. `pos` is the window
+  avg_het_male pi_female pi_male female_snps male_snps prop_female_snps prop_male_snps ratio_male_female_snps diff_female_male_snps depth_female depth_male avg_mapq_female avg_mapq_male prop_multiallelic_sites n_indels prop_indels prop_multimap_female prop_multimap_male rel_depth_female rel_depth_male depth_ratio_log2 sex_linkage_score`. `pos` is the window
   centre. `n_sites_used`, `n_sites_dropped` and `n_callable_sites` count the window's sites (see
   [Site counts](#site-counts)).
   `pc1_female`, `pc1_male` and `pc1_var` are the loadings of each pool on the first axis of a PCA of the
@@ -184,7 +184,11 @@ needs a running R server.
   with one panel each. Missing values are gaps. Hover a metric for a short description of how it is
   calculated.
 - **Saved intervals:** *Snapshot* saves the displayed region to a list (with several contigs selected, one segment per contig it covers) (click an
-  entry to return to it, ✕ to remove it); *Export BED* downloads the list as a 0-based BED file.
+  entry to return to it, ✕ to remove it); *Export BED* downloads the list as a 0-based BED file and *Import BED* adds the intervals of such a file
+  to the list (duplicates and contigs absent from the run are skipped). The list
+  survives a reload: with `pypsass-view` it is kept in the run's `pypsass_intervals.bed`; when the
+  dashboard is opened from disk it is kept in the browser (per browser and per run, lost if the site data
+  is cleared), so use *Export BED* for a file.
 - **Alignment bar:** tick *Show a vertical bar* to get a black line over the plots and the reads. Drag it
   to compare positions across tracks (with one contig, it shows the position under it); double-click it
   to centre it.
@@ -304,7 +308,8 @@ those of its own pool only.
   so a multiallelic site can give a row per allele). Window columns
   `female_snps` / `male_snps` count such sites. `prop_female_snps` / `prop_male_snps` divide those counts by
   `n_sites_used` (the window's SNPs), and `ratio_male_female_snps` is `male_snps / female_snps`
-  (each `NA` when its denominator is 0).
+  (each `NA` when its denominator is 0). `diff_female_male_snps` is `female_snps - male_snps`: 0 means no
+  difference, a negative value a male bias and a positive value a female bias.
 
 ### Sex-linkage score
 
