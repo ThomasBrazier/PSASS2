@@ -201,7 +201,7 @@
       }
     }
     syncRegion(contigs);
-    syncSnapshot(contigs);
+    syncSnapshot();
     if (contigs.length === 0 || metrics.length === 0) {
       showMessage(contigs.length === 0 ? "Select at least one contig." : "Select at least one metric.");
       return; // the plot stays, hidden: purging it would also remove its event listeners
@@ -606,14 +606,36 @@
 
   // --- saved intervals: snapshots of the view, exported as BED ---
 
+  // An entry is {segments}: the displayed region cut by contig, each segment 0-based and half-open.
   const saved = [];
-  const intervalLabel = (s) => `${s.chr}:${s.start + 1}-${s.end}`;
+  const segmentLabel = (g) => `${g.chr}:${g.start + 1}-${g.end}`;
+  const intervalLabel = (s) =>
+    s.segments.length === 1
+      ? segmentLabel(s.segments[0])
+      : `${segmentLabel(s.segments[0])} … ${segmentLabel(s.segments[s.segments.length - 1])} (${s.segments.length} contigs)`;
 
-  function syncSnapshot(contigs) {
-    const single = contigs.length === 1;
-    const view = single ? viewInterval() : null;
-    element("snap-add").disabled = !view || view.end <= view.start;
-    element("snap-note").textContent = single ? "" : "Select a single contig to take a snapshot.";
+  // The displayed region, as one segment per selected contig it covers (x is concatenated when
+  // several contigs are selected).
+  function viewSegments() {
+    const contigs = selected();
+    const offsets = layoutContigs(contigs);
+    const [lo, hi] = state.range || fullRange(contigs);
+    const segments = [];
+    for (const i of contigs) {
+      const shift = offsets.get(i);
+      const a = Math.max(lo, shift + data.contigs.start[i]);
+      const b = Math.min(hi, shift + data.contigs.end[i]);
+      if (b <= a) continue;
+      const start = Math.max(Math.ceil(a - shift) - 1, 0);
+      const end = Math.min(Math.floor(b - shift), data.contigs.end[i]);
+      if (end > start) segments.push({ chr: data.contigs.name[i], start, end });
+    }
+    return segments;
+  }
+
+  function syncSnapshot() {
+    element("snap-add").disabled = viewSegments().length === 0;
+    element("snap-note").textContent = "";
   }
 
   // Served over http (pypsass-view), the list lives in the run's pypsass_intervals.bed;
@@ -624,22 +646,40 @@
   let writing = Promise.resolve();
 
   const bedText = () =>
-    saved.map((s) => [s.chr, s.start, s.end, intervalLabel(s)].join("\t")).join("\n") + (saved.length ? "\n" : "");
+    saved
+      .flatMap((s) => s.segments.map((g) => [g.chr, g.start, g.end, intervalLabel(s)].join("\t") + "\n"))
+      .join("");
 
   function parseBed(text) {
     const found = [];
+    let group = null; // the multi-contig entry being read: consecutive lines sharing its name
     for (const line of text.split(/\r?\n/)) {
       if (!line.trim() || /^(#|track|browser)/.test(line)) continue;
-      const [chr, start, end] = line.split("\t");
+      const [chr, start, end, name] = line.split("\t");
       const [a, b] = [Number(start), Number(end)];
-      if (chr && Number.isInteger(a) && Number.isInteger(b) && a >= 0 && b > a) found.push({ chr, start: a, end: b });
+      if (!chr || !Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b <= a) continue;
+      const segment = { chr, start: a, end: b };
+      if (name && name !== segmentLabel(segment)) {
+        if (!group || group.name !== name) {
+          group = { name, entry: { segments: [] } };
+          found.push(group.entry);
+        }
+        group.entry.segments.push(segment);
+      } else {
+        group = null;
+        found.push({ segments: [segment] });
+      }
     }
     return found;
   }
 
-  const addUnique = (view) => {
-    if (saved.some((s) => s.chr === view.chr && s.start === view.start && s.end === view.end)) return false;
-    saved.push(view);
+  const sameEntry = (a, b) =>
+    a.segments.length === b.segments.length &&
+    a.segments.every((g, i) => g.chr === b.segments[i].chr && g.start === b.segments[i].start && g.end === b.segments[i].end);
+
+  const addUnique = (entry) => {
+    if (saved.some((s) => sameEntry(s, entry))) return false;
+    saved.push(entry);
     return true;
   };
 
@@ -712,20 +752,25 @@
   }
 
   function addSnapshot() {
-    const view = viewInterval();
-    if (!view || view.end <= view.start) return;
-    if (!addUnique(view)) return;
+    const segments = viewSegments();
+    if (!segments.length || !addUnique({ segments })) return;
     renderSaved();
     persist();
   }
 
   function restoreInterval(s) {
-    const index = data.contigs.name.indexOf(s.chr);
-    if (index < 0) return;
-    state.contigs = new Set([index]);
-    state.range = [s.start + 0.5, s.end + 0.5];
+    const indices = s.segments.map((g) => data.contigs.name.indexOf(g.chr));
+    if (indices.some((i) => i < 0)) return;
+    state.contigs = new Set(indices);
+    const offsets = layoutContigs(selected());
+    const first = s.segments[0];
+    const last = s.segments[s.segments.length - 1];
+    state.range = [
+      offsets.get(indices[0]) + first.start + 0.5,
+      offsets.get(indices[indices.length - 1]) + last.end + 0.5,
+    ];
     coordinateCache = new Map();
-    contigRows.forEach(({ box }, i) => { box.checked = i === index; });
+    contigRows.forEach(({ box }, i) => { box.checked = state.contigs.has(i); });
     updateContigCount();
     render();
   }

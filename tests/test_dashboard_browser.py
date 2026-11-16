@@ -223,7 +223,7 @@ def test_region_is_exactly_the_positions_asked(page):
 
 
 def test_snapshots_are_listed_restored_and_exported_as_bed(page, tmp_path):
-    assert page.page.is_disabled("#snap-add")  # several contigs
+    assert not page.page.is_disabled("#snap-add")  # several contigs: one segment each
     assert page.page.is_disabled("#snap-export")
     page.only("Chr1")
     page.page.click("#snap-add")  # the whole contig
@@ -255,6 +255,33 @@ def test_snapshots_are_listed_restored_and_exported_as_bed(page, tmp_path):
     assert page.page.locator("#snap-list .snap-go").count() == 1
     page.page.click("#snap-clear")
     assert page.page.is_disabled("#snap-export")
+
+
+def test_snapshot_of_several_contigs_is_cut_by_contig(page, tmp_path):
+    page.page.click("#snap-add")  # all the contigs, in full
+    page.page.evaluate(
+        "Plotly.relayout(document.getElementById('plot'), {'xaxis.range': [40000, 60000]})"
+    )
+    page.settle()
+    page.page.click("#snap-add")  # the end of Chr1 and the start of Chr2
+    labels = page.page.locator("#snap-list .snap-go").all_inner_texts()
+    assert labels == [
+        "Chr1:1-50000 … scaffold_2:1-8000 (5 contigs)",
+        "Chr1:40000-50000 … Chr2:1-10000 (2 contigs)",
+    ]
+    with page.page.expect_download() as download:
+        page.page.click("#snap-export")
+    path = tmp_path / "out.bed"
+    download.value.save_as(path)
+    lines = [line.split("\t")[:3] for line in path.read_text().splitlines()]
+    assert lines[-2:] == [["Chr1", "39999", "50000"], ["Chr2", "0", "10000"]]
+    assert len(lines) == 7
+
+    page.only("NA")
+    page.page.locator("#snap-list .snap-go").nth(1).click()
+    page.settle()
+    assert page.count() == 2
+    assert page.x_range()[1] == 60000.5
 
 
 def test_panning_off_the_contig_leaves_consistent_boxes(page):

@@ -180,7 +180,7 @@ needs a running R server.
 - **Metrics:** tick the columns of `windows.tsv`, `pool_specific_snps.tsv` and `fst_sites.tsv` to show,
   with one panel each. Missing values are gaps. Hover a metric for a short description of how it is
   calculated.
-- **Saved intervals:** with one selected contig, *Snapshot* saves the current view to a list (click an
+- **Saved intervals:** *Snapshot* saves the displayed region to a list (with several contigs selected, one segment per contig it covers) (click an
   entry to return to it, ✕ to remove it); *Export BED* downloads the list as a 0-based BED file.
 - **Alignment bar:** tick *Show a vertical bar* to get a black line over the plots and the reads. Drag it
   to compare positions across tracks (with one contig, it shows the position under it); double-click it
