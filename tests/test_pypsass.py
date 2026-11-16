@@ -1180,6 +1180,27 @@ def test_sfs_projection():
     assert sfs_projection(np.array([], int), np.array([], int), 4).tolist() == [0, 0, 0]
 
 
+def test_sfs_projection_unfolded():
+    # a site read exactly n times is a point mass on its reference allele count
+    out = sfs_projection(np.array([20, 10, 7]), np.array([20, 20, 20]), 20, folded=False)
+    assert len(out) == 21 and out.sum() == pytest.approx(3)
+    assert out[20] == pytest.approx(1) and out[10] == pytest.approx(1) and out[7] == pytest.approx(1)
+    # 3 of 4 reads projected to 2 reads: P(1)=3/6, P(2)=3/6
+    assert sfs_projection(np.array([3]), np.array([4]), 2, folded=False) == pytest.approx(
+        [0, 0.5, 0.5]
+    )
+    # the folded spectrum is the unfolded one folded, for even and odd n
+    for n in (6, 7):
+        k, d = np.array([3, 1, 9]), np.array([10, 8, 12])
+        unfolded = sfs_projection(k, d, n, folded=False)
+        folded = sfs_projection(k, d, n)
+        expected = unfolded + unfolded[::-1]
+        expected = expected[: n // 2 + 1]
+        if n % 2 == 0:
+            expected[n // 2] /= 2
+        assert folded == pytest.approx(expected)
+
+
 def test_summary(bams, pool_vcf, tmp_path):
     params = Params(min_depth=2, window_size=50, output_resolution=50, sfs_samples=20)
     out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", params, plot=False)
@@ -1198,6 +1219,13 @@ def test_summary(bams, pool_vcf, tmp_path):
     assert s["pools"]["male"]["sfs_sites"] == pytest.approx(5)
     male = s["pools"]["male"]["sfs"]
     assert len(male) == 11
+    for pool in ("female", "male"):
+        p = s["pools"][pool]
+        assert len(p["sfs_unfolded"]) == 21 and sum(p["sfs_unfolded"]) == pytest.approx(1)
+        u = np.array(p["sfs_unfolded"])
+        assert (u + u[::-1])[:11] == pytest.approx(
+            np.array(p["sfs"]) * np.r_[np.ones(10), 2]
+        )
     assert male[0] == pytest.approx(0.4) and male[10] == pytest.approx(0.6)
     # genome-wide Fst: ratio of sums over the used sites
     hw = hb = 0.0

@@ -1172,33 +1172,42 @@
     fst.querySelector("b").textContent = fmt(s.fst, 4);
     fst.title = "1 - sum of the within-pool diversity / sum of the between-pool diversity over all used sites.";
     root.appendChild(fst);
-    const chart = document.createElement("div");
-    chart.id = "sfs-plot";
-    root.appendChild(chart);
     const note = document.createElement("p");
     note.className = "note";
     note.textContent =
-      "Folded SFS of the biallelic SNPs: the reads of each site are projected to " + s.sfs_samples +
+      "SFS of the biallelic SNPs: the reads of each site are projected to " + s.sfs_samples +
       " reads (hypergeometric), so sites with fewer reads in a pool are skipped (female " +
       number.format(f.sfs_skipped) + ", male " + number.format(m.sfs_skipped) + "). " +
       "Bars give the share of the " + number.format(Math.round(f.sfs_sites)) + " / " +
-      number.format(Math.round(m.sfs_sites)) + " (female / male) sites kept.";
+      number.format(Math.round(m.sfs_sites)) + " (female / male) sites kept. " +
+      "The folded SFS counts the minor allele; the unfolded SFS counts the reference allele " +
+      "(the VCF has no ancestral allele, so it is not a derived-allele SFS).";
+    const spectra = [
+      ["sfs-plot", "sfs", "Folded", "Minor allele count"],
+      ["sfs-unfolded-plot", "sfs_unfolded", "Unfolded", "Reference allele count"],
+    ];
+    for (const [id, key, label, xlabel] of spectra) {
+      if (!f[key]) continue; // a summary.json from an older version
+      const chart = document.createElement("div");
+      chart.id = id;
+      root.appendChild(chart);
+      const bins = f[key].map((_, i) => i);
+      Plotly.newPlot(
+        chart,
+        [["female", f], ["male", m]].map(([pool, p]) => ({
+          type: "bar", name: pool, x: bins, y: p[key], marker: { color: COLORS[pool] },
+        })),
+        {
+          barmode: "group", height: 320, margin: { l: 60, r: 20, t: 30, b: 50 },
+          title: { text: label + " site frequency spectrum (" + s.sfs_samples + " reads)", font: { size: 13 } },
+          xaxis: { title: xlabel, dtick: Math.max(1, Math.ceil(bins.length / 16)) },
+          yaxis: { title: "Proportion of sites", rangemode: "tozero" },
+          legend: { orientation: "h", y: 1.12 },
+        },
+        { displaylogo: false, responsive: true }
+      );
+    }
     root.appendChild(note);
-    const bins = f.sfs.map((_, i) => i);
-    Plotly.newPlot(
-      chart,
-      [["female", f], ["male", m]].map(([pool, p]) => ({
-        type: "bar", name: pool, x: bins, y: p.sfs, marker: { color: COLORS[pool] },
-      })),
-      {
-        barmode: "group", height: 320, margin: { l: 60, r: 20, t: 30, b: 50 },
-        title: { text: "Folded site frequency spectrum (" + s.sfs_samples + " reads)", font: { size: 13 } },
-        xaxis: { title: "Minor allele count", dtick: Math.max(1, Math.ceil(bins.length / 16)) },
-        yaxis: { title: "Proportion of sites", rangemode: "tozero" },
-        legend: { orientation: "h", y: 1.12 },
-      },
-      { displaylogo: false, responsive: true }
-    );
   }
 
   function setupTabs() {
@@ -1210,7 +1219,10 @@
       element("summary").hidden = name !== "summary";
       tabs.forEach((t) => element("tab-" + t).setAttribute("aria-selected", String(t === name)));
       // a chart drawn while hidden has no size
-      Plotly.Plots.resize(name === "summary" ? element("sfs-plot") : plot);
+      const charts = name === "summary"
+        ? ["sfs-plot", "sfs-unfolded-plot"].map((id) => document.getElementById(id)).filter(Boolean)
+        : [plot];
+      charts.forEach((c) => Plotly.Plots.resize(c));
     }
     tabs.forEach((t) => element("tab-" + t).addEventListener("click", () => show(t)));
   }

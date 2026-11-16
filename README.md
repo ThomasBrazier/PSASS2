@@ -72,6 +72,7 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 | `--min-fst` | 0.1 | minimum per-site Fst written to `fst_sites.tsv` |
 | `--min-map-quality` | 0 | minimum mapping quality of the reads used for depth and MAPQ |
 | `--figure-contigs` | 20 | number of contigs with their own figure (0 for none) |
+| `--sfs-samples` | 30 | reads each site is projected to for the site frequency spectra (sites with fewer reads in a pool are skipped) |
 | `--no-plot` | | skip the figures and dashboard (no R needed) |
 | `-t`, `--threads` | 1 | processes analysing chunks of the contigs in parallel (see below) |
 | `--no-progress` | | do not show the progress of the analysis |
@@ -102,10 +103,11 @@ log), a line is logged every 5% instead.
 - `summary.json`: the data of the dashboard's **Summary** sheet: per pool the uniquely mapped, multi-mapped and
   unmapped reads, mapped and duplicate percentages and mean depth; the genome-wide Fst (`1 - Σhw/Σhb` over all
   used sites, not an average of windows); the site counts before and after filtering (VCF records, indels and
-  other records, multiallelic SNPs, SNP sites kept, below `--min-depth`, used); and each pool's folded site
-  frequency spectrum. The SFS covers the biallelic SNPs: the reads of each site are projected to
+  other records, multiallelic SNPs, SNP sites kept, below `--min-depth`, used); and each pool's folded and
+  unfolded site frequency spectra. The SFS covers the biallelic SNPs: the reads of each site are projected to
   `--sfs-samples` reads (default 30) by hypergeometric sampling, and sites with fewer reads in a pool are
-  skipped (counted in `sfs_skipped`). It is folded because the VCF has no ancestral allele.
+  skipped (counted in `sfs_skipped`). `sfs` is folded (minor allele) because the VCF has no ancestral allele; `sfs_unfolded` counts the
+  reference allele (bins 0..`--sfs-samples`), so it is not a derived-allele spectrum.
 - `pool_specific_snps.tsv`: `contig pos n_alleles pool allele freq_female freq_male log2_freq_ratio mapq_female mapq_male`.
 - `fst_sites.tsv`: `contig pos n_alleles fst mapq_female mapq_male` for sites with Fst ≥ `--min-fst`.
 
@@ -138,6 +140,7 @@ Each figure is a JPEG (180 mm wide, 300 dpi) with an RDS file of the same name, 
 | `manhattan` | male SNPs, female SNPs, Fst and log2 depth ratio along the genome |
 | `diversity` | π and mean heterozygosity of each pool along the genome |
 | `circos` | the same tracks as `manhattan` in a circular plot made with [sgtr](https://github.com/SexGenomicsToolkit/sgtr) (not with `--region`) |
+| `sfs_folded`, `sfs_unfolded` | the folded (minor allele) and unfolded (reference allele) site frequency spectra of the two pools, from `summary.json`; each is its own figure |
 | `contigs/<contig>` | the `manhattan` panels along one contig, for the `--figure-contigs` contigs with the highest window count of pool-specific SNPs (`female_snps + male_snps`) |
 
 For display, Fst is clipped to 0-1 and the log2 depth ratio to ±3. Windows without a value, such as

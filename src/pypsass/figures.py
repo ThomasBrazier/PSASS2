@@ -105,6 +105,7 @@ def render_figures(
     figure_dir: Path,
     top_contigs: int,
     circular: bool,
+    summary: Path | None = None,
 ) -> None:
     """Draw the figures of the analysed contigs ``{name: (start, end)}``, in display order."""
     log.info("drawing the figures")
@@ -121,6 +122,7 @@ def render_figures(
                 str(figure_dir),
                 str(top_contigs),
                 "1" if circular else "0",
+                *([str(summary)] if summary is not None else []),
             ]
         )
     if result.returncode != 0:

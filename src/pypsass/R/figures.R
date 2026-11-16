@@ -1,6 +1,6 @@
 # Figures of a pypsass run: a JPEG and an RDS per figure (see the README for reusing the RDS files).
 #
-# Usage: Rscript figures.R windows.tsv contigs.tsv figure_dir top_contigs circular(0|1)
+# Usage: Rscript figures.R windows.tsv contigs.tsv figure_dir top_contigs circular(0|1) [summary.json]
 # contigs.tsv has the analysed contigs in display order: contig, start, end (0-based, half-open).
 
 suppressPackageStartupMessages({
@@ -303,6 +303,31 @@ save_circos = function(windows, layout, stem) {
   saveRDS(figure, paste0(stem, ".rds"))
 }
 
+# --- site frequency spectra, from summary.json ---
+
+sfs_figure = function(summary, key, folded) {
+  bins = seq_along(summary$pools$female[[key]]) - 1
+  spectra = do.call(rbind, lapply(c("female", "male"), function(pool) {
+    data.frame(pool = pool, bin = bins, share = summary$pools[[pool]][[key]])
+  }))
+  allele = if (folded) "Minor" else "Reference"
+  caption = if (folded) {
+    "Folded: the minor allele, as the VCF has no ancestral allele."
+  } else {
+    "Unfolded: counts the reference allele, not a derived allele."
+  }
+  ggplot(spectra, aes(bin, share, fill = pool)) +
+    geom_col(position = position_dodge(width = 0.8), width = 0.75) +
+    scale_fill_manual(values = c(female = FEMALE[["dark"]], male = MALE[["dark"]]), name = NULL) +
+    scale_x_continuous(breaks = scales::breaks_pretty(10)) +
+    labs(x = paste(allele, "allele count"), y = "Proportion of sites",
+         title = paste0(if (folded) "Folded" else "Unfolded", " site frequency spectrum (",
+                        summary$sfs_samples, " reads)"),
+         caption = caption) +
+    theme_pypsass() +
+    theme(legend.position = "top", plot.title = element_text(size = 9))
+}
+
 # --- selection of the per-contig figures ---
 
 top_contigs = function(windows, layout, n) {
@@ -328,8 +353,8 @@ read_table = function(path) {
 }
 
 main = function(args) {
-  if (length(args) != 5) {
-    stop("usage: figures.R windows.tsv contigs.tsv figure_dir top_contigs circular(0|1)")
+  if (!length(args) %in% c(5, 6)) {
+    stop("usage: figures.R windows.tsv contigs.tsv figure_dir top_contigs circular(0|1) [summary.json]")
   }
   contigs = read_table(args[2])
   windows = read_table(args[1])
@@ -349,6 +374,14 @@ main = function(args) {
   diversity = drawn[, c("x", "pi_female", "pi_male", "avg_het_female", "avg_het_male")]
   save_figure(diversity_figure(diversity, layout), file.path(figure_dir, "diversity"), 125)
   if (circular) save_circos(windows, layout, file.path(figure_dir, "circos"))
+
+  if (length(args) == 6) {
+    summary = jsonlite::read_json(args[6], simplifyVector = TRUE)
+    if (!is.null(summary$pools$female$sfs_unfolded)) {
+      save_figure(sfs_figure(summary, "sfs", TRUE), file.path(figure_dir, "sfs_folded"), 90)
+      save_figure(sfs_figure(summary, "sfs_unfolded", FALSE), file.path(figure_dir, "sfs_unfolded"), 90)
+    }
+  }
 
   selected = top_contigs(windows, layout, n_top)
   if (length(selected) > 0) {

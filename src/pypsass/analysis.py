@@ -720,34 +720,40 @@ class DepthSums:
         }
 
 
-def sfs_projection(counts: np.ndarray, depth: np.ndarray, n: int) -> np.ndarray:
-    """Folded site frequency spectrum, by hypergeometric projection of read counts to ``n``.
+def sfs_projection(
+    counts: np.ndarray, depth: np.ndarray, n: int, folded: bool = True
+) -> np.ndarray:
+    """Site frequency spectrum, by hypergeometric projection of read counts to ``n``.
 
     ``counts`` are the read counts of one allele and ``depth`` the total reads of the sites, which
-    must be at least ``n``. Each site spreads one unit over the bins ``0..n // 2`` (the number of
-    reads of the minor allele among ``n`` reads drawn without replacement). Return the sums over
-    the sites, in ``n // 2 + 1`` bins.
+    must be at least ``n``. Each site spreads one unit over the number of reads of that allele
+    among ``n`` reads drawn without replacement. Return the sums over the sites: unfolded, in
+    ``n + 1`` bins (0..n), or folded to the minor allele, in ``n // 2 + 1`` bins.
     """
-    out = np.zeros(n // 2 + 1)
-    if len(counts) == 0:
-        return out
-    pairs, multiplicity = np.unique(
-        np.column_stack([counts, depth]).astype(np.int64), axis=0, return_counts=True
-    )
-    for (k, d), times in zip(pairs, multiplicity, strict=True):
-        k, d = int(k), int(d)
-        lo, hi = max(0, n - (d - k)), min(n, k)
-        pmf = np.zeros(n + 1)
-        for x in range(lo, hi + 1):
-            pmf[x] = math.exp(
-                _log_choose(k, x) + _log_choose(d - k, n - x) - _log_choose(d, n)
-            )
-        folded = pmf + pmf[::-1]
-        folded = folded[: n // 2 + 1]
-        if n % 2 == 0:
-            folded[n // 2] /= 2  # the middle bin was counted twice
-        out += times * folded
-    return out
+    unfolded, fold = _sfs_both(counts, depth, n)
+    return fold if folded else unfolded
+
+
+def _sfs_both(counts: np.ndarray, depth: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """The unfolded and the folded spectra of :func:`sfs_projection`, from one projection."""
+    unfolded = np.zeros(n + 1)
+    if len(counts) > 0:
+        pairs, multiplicity = np.unique(
+            np.column_stack([counts, depth]).astype(np.int64), axis=0, return_counts=True
+        )
+        for (k, d), times in zip(pairs, multiplicity, strict=True):
+            k, d = int(k), int(d)
+            lo, hi = max(0, n - (d - k)), min(n, k)
+            pmf = np.zeros(n + 1)
+            for x in range(lo, hi + 1):
+                pmf[x] = math.exp(
+                    _log_choose(k, x) + _log_choose(d - k, n - x) - _log_choose(d, n)
+                )
+            unfolded += times * pmf
+    folded = (unfolded + unfolded[::-1])[: n // 2 + 1]
+    if n % 2 == 0:
+        folded[n // 2] /= 2  # the middle bin was counted twice
+    return unfolded, folded
 
 
 def _log_choose(n: int, k: int) -> float:
@@ -769,6 +775,8 @@ class GenomeSums:
     n_usable: int  # sites in the Fst
     sfs_female: np.ndarray
     sfs_male: np.ndarray
+    usfs_female: np.ndarray  # unfolded, by reference allele
+    usfs_male: np.ndarray
     sfs_skipped_female: int  # biallelic sites below the SFS sample size, per pool
     sfs_skipped_male: int
 
@@ -785,6 +793,8 @@ class GenomeSums:
             self.n_usable + other.n_usable,
             self.sfs_female + other.sfs_female,
             self.sfs_male + other.sfs_male,
+            self.usfs_female + other.usfs_female,
+            self.usfs_male + other.usfs_male,
             self.sfs_skipped_female + other.sfs_skipped_female,
             self.sfs_skipped_male + other.sfs_skipped_male,
         )
@@ -796,7 +806,9 @@ def genome_sums(
 ) -> GenomeSums:  # fmt: skip
     """The chunk's genome-wide sums over its own sites (position up to ``c1``)."""
     n_bins = p.sfs_samples // 2 + 1
-    sums = GenomeSums(0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, np.zeros(n_bins), np.zeros(n_bins), 0, 0)
+    n_bins_u = p.sfs_samples + 1
+    sums = GenomeSums(0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, np.zeros(n_bins), np.zeros(n_bins),
+                      np.zeros(n_bins_u), np.zeros(n_bins_u), 0, 0)  # fmt: skip
     if kinds is not None and len(kinds) > 0:
         kind = kinds.kind[kinds.pos <= c1]
         sums.n_records = len(kind)
@@ -817,7 +829,9 @@ def genome_sums(
         depth = table.sum(axis=1)
         eligible = biallelic & (depth >= p.sfs_samples)
         setattr(sums, f"sfs_skipped_{pool}", int((biallelic & ~eligible).sum()))
-        setattr(sums, f"sfs_{pool}", sfs_projection(table[eligible, 0], depth[eligible], p.sfs_samples))
+        unfolded, folded = _sfs_both(table[eligible, 0], depth[eligible], p.sfs_samples)
+        setattr(sums, f"usfs_{pool}", unfolded)
+        setattr(sums, f"sfs_{pool}", folded)
     return sums
 
 
@@ -1033,7 +1047,9 @@ def _render_graphics(
         if region:
             log.info("--region: no circular genome figure")
         try:
-            render_figures(out.windows, bounds, out.figures, params.figure_contigs, not region)
+            render_figures(
+                out.windows, bounds, out.figures, params.figure_contigs, not region, out.summary
+            )
         except InputError as exc:
             failures.append(str(exc))
     if out.dashboard is not None:
@@ -1064,6 +1080,7 @@ def build_summary(
         unmasked = depth_rows["bases"] - depth_rows["masked_bases"]
         total_depth = np.nansum(depth_rows[f"{pool}_mean_depth"] * unmasked)
         sfs = getattr(genome, f"sfs_{pool}")
+        usfs = getattr(genome, f"usfs_{pool}")
         pools[pool] = {
             "uniquely_mapped": c.unique,
             "multi_mapped": c.multi,
@@ -1076,6 +1093,7 @@ def build_summary(
                 total_depth / unmasked.sum() if unmasked.sum() else np.nan
             ),
             "sfs": (sfs / sfs.sum() if sfs.sum() > 0 else sfs).tolist(),
+            "sfs_unfolded": (usfs / usfs.sum() if usfs.sum() > 0 else usfs).tolist(),
             "sfs_sites": float(sfs.sum()),
             "sfs_skipped": getattr(genome, f"sfs_skipped_{pool}"),
         }

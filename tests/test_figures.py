@@ -140,7 +140,7 @@ def test_figure_arguments(bams, pool_vcf, tmp_path, monkeypatch, region, circula
     out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", params, region=region)
     assert out.figures == tmp_path / "o" / "figure"
     figure_call = next(c for c in calls.read_text().splitlines() if "figures.R" in c)
-    assert figure_call.endswith(f"{out.figures} 3 {circular}")
+    assert figure_call.endswith(f"{out.figures} 3 {circular} {out.summary}")
     dashboard_call = calls.read_text().splitlines()[-1]
     assert "dashboard.R" in dashboard_call and str(out.dashboard) in dashboard_call
 
@@ -196,7 +196,8 @@ def window_table(path: Path, contigs: dict[str, int], step: int = 1000) -> Path:
 def test_figures_end_to_end(bams, pool_vcf, tmp_path):
     out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL)
     assert out.figures is not None
-    for name in ("manhattan", "diversity", "circos", "contigs/chr1", "contigs/chr2"):
+    for name in ("manhattan", "diversity", "circos", "sfs_folded", "sfs_unfolded",
+                 "contigs/chr1", "contigs/chr2"):
         assert_figure(out.figures / name)
     assert not (tmp_path / "o" / "windows.png").exists()
 
