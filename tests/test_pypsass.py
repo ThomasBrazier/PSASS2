@@ -761,10 +761,10 @@ def test_mapq_outputs(bams, pool_vcf, tmp_path):
     snps = pd.read_csv(out.snps, sep="\t")
     assert snps[["pos", "mapq_female", "mapq_male"]].iloc[0].tolist() == [5, 32.5, 60]
     assert np.isnan(snps.set_index("pos").loc[30, "mapq_female"])  # no female read at pos 30
-    # numbers keep their format although chr2 has no pool-specific SNP
+    # NA keeps its format although chr2 has no pool-specific SNP
     lines = out.snps.read_text().splitlines()
-    assert "chr1\t5\t2\tfemale\tA\t0.5\t1\t1\t32.5\t60" in lines
-    assert "chr1\t30\t3\tfemale\tG\t0.5\t1\t1\tNA\t60" in lines
+    assert "chr1\t5\t2\tfemale\tA\t32.5\t60" in lines
+    assert "chr1\t30\t3\tfemale\tG\tNA\t60" in lines
 
 
 def test_mapq_uses_min_map_quality(bams, pool_vcf, tmp_path):

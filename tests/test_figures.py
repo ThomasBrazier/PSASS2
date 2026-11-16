@@ -340,8 +340,8 @@ def snp_tables(tmp_path: Path, contig: str = "c") -> tuple[Path, Path]:
         contig = '"' + contig.replace('"', '""') + '"'
     snps = tmp_path / "snps.tsv"
     snps.write_text(
-        "contig\tpos\tn_alleles\tpool\tallele\tfreq_female\tfreq_male\tmapq_female\tmapq_male\n"
-        + "".join(f"{contig}\t{p}\t2\tfemale\tT\t0.5\t1\t60\tNA\n" for p in range(1, 11))
+        "contig\tpos\tn_alleles\tpool\tallele\tmapq_female\tmapq_male\n"
+        + "".join(f"{contig}\t{p}\t2\tfemale\tT\t60\tNA\n" for p in range(1, 11))
     )
     fst = tmp_path / "fst.tsv"
     fst.write_text(

@@ -327,7 +327,7 @@ def test_metric_groups(page):
     groups = page.page.locator("#metric-list h3").all_inner_texts()
     assert groups == ["windows.tsv", "pool_specific_snps.tsv", "fst_sites.tsv"]
     before = page.plot("g.data.length")
-    page.metric("pool_specific_snps", "freq_female").check()
+    page.metric("pool_specific_snps", "mapq_female").check()
     page.settle()
     assert page.plot("g.data.length") == before + 2
     assert page.plot("g.data.filter(d => d.showlegend).map(d => d.name)") == [

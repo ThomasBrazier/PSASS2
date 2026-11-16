@@ -176,17 +176,13 @@ def site_stats(counts: ContigCounts, p: Params) -> SiteStats:
 
 MAPQ_COLUMNS = ["mapq_female", "mapq_male"]
 SNP_COLUMNS = [
-    "contig", "pos", "n_alleles", "pool", "allele", "freq_female", "freq_male", "log2_freq_ratio", *MAPQ_COLUMNS,
+    "contig", "pos", "n_alleles", "pool", "allele", *MAPQ_COLUMNS,
 ]  # fmt: skip
 FST_COLUMNS = ["contig", "pos", "n_alleles", "fst", *MAPQ_COLUMNS]
 
 
 def snp_frame(s: SiteStats, mapq_f: np.ndarray, mapq_m: np.ndarray) -> pd.DataFrame:
     """Pool-specific SNPs: one row per (site, specific allele), with the sites' mean MAPQ."""
-    def log2_ratio(f: np.ndarray, m: np.ndarray) -> np.ndarray:
-        with np.errstate(divide="ignore", invalid="ignore"):
-            return np.where((f > 0) & (m > 0), np.log2(m / f), np.nan)
-
     rows = [
         pd.DataFrame(
             {
@@ -195,9 +191,6 @@ def snp_frame(s: SiteStats, mapq_f: np.ndarray, mapq_m: np.ndarray) -> pd.DataFr
                 "n_alleles": s.n_alleles[mask],
                 "pool": pool,
                 "allele": s.alleles[mask, k],
-                "freq_female": s.freq_f[mask, k],
-                "freq_male": s.freq_m[mask, k],
-                "log2_freq_ratio": log2_ratio(s.freq_f[mask, k], s.freq_m[mask, k]),
                 "mapq_female": mapq_f[mask],
                 "mapq_male": mapq_m[mask],
             }

@@ -108,7 +108,7 @@ log), a line is logged every 5% instead.
   `--sfs-samples` reads (default 30) by hypergeometric sampling, and sites with fewer reads in a pool are
   skipped (counted in `sfs_skipped`). `sfs` is folded (minor allele) because the VCF has no ancestral allele; `sfs_unfolded` counts the
   ALT allele (bins 0..`--sfs-samples`), so it is not a derived-allele spectrum.
-- `pool_specific_snps.tsv`: `contig pos n_alleles pool allele freq_female freq_male log2_freq_ratio mapq_female mapq_male`.
+- `pool_specific_snps.tsv`: `contig pos n_alleles pool allele mapq_female mapq_male`.
 - `fst_sites.tsv`: `contig pos n_alleles fst mapq_female mapq_male` for sites with Fst ≥ `--min-fst`.
 
 `n_alleles` is the number of alleles of the site in the VCF (REF + ALTs; 2 for a biallelic SNP).
