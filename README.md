@@ -107,7 +107,7 @@ log), a line is logged every 5% instead.
   unfolded site frequency spectra. The SFS covers the biallelic SNPs: the reads of each site are projected to
   `--sfs-samples` reads (default 30) by hypergeometric sampling, and sites with fewer reads in a pool are
   skipped (counted in `sfs_skipped`). `sfs` is folded (minor allele) because the VCF has no ancestral allele; `sfs_unfolded` counts the
-  reference allele (bins 0..`--sfs-samples`), so it is not a derived-allele spectrum.
+  ALT allele (bins 0..`--sfs-samples`), so it is not a derived-allele spectrum.
 - `pool_specific_snps.tsv`: `contig pos n_alleles pool allele freq_female freq_male log2_freq_ratio mapq_female mapq_male`.
 - `fst_sites.tsv`: `contig pos n_alleles fst mapq_female mapq_male` for sites with Fst ≥ `--min-fst`.
 
@@ -140,7 +140,7 @@ Each figure is a JPEG (180 mm wide, 300 dpi) with an RDS file of the same name, 
 | `manhattan` | male SNPs, female SNPs, Fst and log2 depth ratio along the genome |
 | `diversity` | π and mean heterozygosity of each pool along the genome |
 | `circos` | the same tracks as `manhattan` in a circular plot made with [sgtr](https://github.com/SexGenomicsToolkit/sgtr) (not with `--region`) |
-| `sfs_folded`, `sfs_unfolded` | the folded (minor allele) and unfolded (reference allele) site frequency spectra of the two pools, from `summary.json`; each is its own figure |
+| `sfs_folded`, `sfs_unfolded` | the folded (minor allele) and unfolded (ALT allele) site frequency spectra of the two pools, from `summary.json`; each is its own figure |
 | `contigs/<contig>` | the `manhattan` panels along one contig, for the `--figure-contigs` contigs with the highest window count of pool-specific SNPs (`female_snps + male_snps`) |
 
 For display, Fst is clipped to 0-1 and the log2 depth ratio to ±3. Windows without a value, such as

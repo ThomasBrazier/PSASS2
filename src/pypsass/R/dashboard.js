@@ -1180,11 +1180,11 @@
       number.format(f.sfs_skipped) + ", male " + number.format(m.sfs_skipped) + "). " +
       "Bars give the share of the " + number.format(Math.round(f.sfs_sites)) + " / " +
       number.format(Math.round(m.sfs_sites)) + " (female / male) sites kept. " +
-      "The folded SFS counts the minor allele; the unfolded SFS counts the reference allele " +
+      "The folded SFS counts the minor allele; the unfolded SFS counts the ALT allele " +
       "(the VCF has no ancestral allele, so it is not a derived-allele SFS).";
     const spectra = [
       ["sfs-plot", "sfs", "Folded", "Minor allele count"],
-      ["sfs-unfolded-plot", "sfs_unfolded", "Unfolded", "Reference allele count"],
+      ["sfs-unfolded-plot", "sfs_unfolded", "Unfolded", "ALT allele count"],
     ];
     for (const [id, key, label, xlabel] of spectra) {
       if (!f[key]) continue; // a summary.json from an older version

@@ -775,7 +775,7 @@ class GenomeSums:
     n_usable: int  # sites in the Fst
     sfs_female: np.ndarray
     sfs_male: np.ndarray
-    usfs_female: np.ndarray  # unfolded, by reference allele
+    usfs_female: np.ndarray  # unfolded, by ALT allele
     usfs_male: np.ndarray
     sfs_skipped_female: int  # biallelic sites below the SFS sample size, per pool
     sfs_skipped_male: int
@@ -829,7 +829,7 @@ def genome_sums(
         depth = table.sum(axis=1)
         eligible = biallelic & (depth >= p.sfs_samples)
         setattr(sums, f"sfs_skipped_{pool}", int((biallelic & ~eligible).sum()))
-        unfolded, folded = _sfs_both(table[eligible, 0], depth[eligible], p.sfs_samples)
+        unfolded, folded = _sfs_both(table[eligible, 1], depth[eligible], p.sfs_samples)  # ALT
         setattr(sums, f"usfs_{pool}", unfolded)
         setattr(sums, f"sfs_{pool}", folded)
     return sums

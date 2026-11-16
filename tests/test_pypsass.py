@@ -1181,7 +1181,7 @@ def test_sfs_projection():
 
 
 def test_sfs_projection_unfolded():
-    # a site read exactly n times is a point mass on its reference allele count
+    # a site read exactly n times is a point mass on its count of the allele given
     out = sfs_projection(np.array([20, 10, 7]), np.array([20, 20, 20]), 20, folded=False)
     assert len(out) == 21 and out.sum() == pytest.approx(3)
     assert out[20] == pytest.approx(1) and out[10] == pytest.approx(1) and out[7] == pytest.approx(1)

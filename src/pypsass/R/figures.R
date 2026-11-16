@@ -310,11 +310,11 @@ sfs_figure = function(summary, key, folded) {
   spectra = do.call(rbind, lapply(c("female", "male"), function(pool) {
     data.frame(pool = pool, bin = bins, share = summary$pools[[pool]][[key]])
   }))
-  allele = if (folded) "Minor" else "Reference"
+  allele = if (folded) "Minor" else "ALT"
   caption = if (folded) {
     "Folded: the minor allele, as the VCF has no ancestral allele."
   } else {
-    "Unfolded: counts the reference allele, not a derived allele."
+    "Unfolded: counts the ALT allele, not a derived allele."
   }
   ggplot(spectra, aes(bin, share, fill = pool)) +
     geom_col(position = position_dodge(width = 0.8), width = 0.75) +
