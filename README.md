@@ -137,9 +137,9 @@ Each figure is a JPEG (180 mm wide, 300 dpi) with an RDS file of the same name, 
 
 | File in `figure/` | Content |
 |---|---|
-| `manhattan` | male SNPs, female SNPs, Fst and log2 depth ratio along the genome |
+| `manhattan` | male SNPs, female SNPs, their difference (female - male, coloured by sign), Fst and log2 depth ratio along the genome |
 | `diversity` | π and mean heterozygosity of each pool along the genome |
-| `circos` | the same tracks as `manhattan` in a circular plot made with [sgtr](https://github.com/SexGenomicsToolkit/sgtr) (not with `--region`) |
+| `circos` | the same tracks as `manhattan` (the difference as one track coloured by sign) in a circular plot made with [sgtr](https://github.com/SexGenomicsToolkit/sgtr) (not with `--region`) |
 | `sfs_folded`, `sfs_unfolded` | the folded (minor allele) and unfolded (ALT allele) site frequency spectra of the two pools, from `summary.json`; each is its own figure |
 | `contigs/<contig>` | the `manhattan` panels along one contig, for the `--figure-contigs` contigs with the highest window count of pool-specific SNPs (`female_snps + male_snps`) |
 
@@ -156,7 +156,7 @@ largest, are pooled into one `Other` sector, and a contig named `NA` is labelled
 library(ggplot2); library(patchwork)
 p = readRDS("figure/manhattan.rds")
 p = p & theme(text = element_text(size = 10))  # `&` changes all panels, p[[3]] selects one
-ggsave("manhattan.jpeg", p, width = 180, height = 170, units = "mm", dpi = 300)
+ggsave("manhattan.jpeg", p, width = 180, height = 200, units = "mm", dpi = 300)
 ```
 
 sgtr draws with base graphics and returns no plot object, so `circos.rds` holds the `data`, the

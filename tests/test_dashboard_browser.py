@@ -139,7 +139,7 @@ def page(browser, dashboard):
 
 
 def test_defaults(page):
-    assert page.plot(PANELS) == ["fst", "female_snps", "male_snps", "depth_ratio_log2"]
+    assert page.plot(PANELS) == ["fst", "female_snps", "male_snps", "diff_female_male_snps", "depth_ratio_log2"]
     assert page.count() == len(LENGTHS)
     assert page.plot("g.layout.xaxis.anchor") == "y4"  # the axis is under the last panel
     assert page.plot("g.data.map(d => d.marker.color)") == [
