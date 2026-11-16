@@ -319,8 +319,7 @@ def window_frame(
 
     ``prop_female_snps``/``prop_male_snps`` are the pool-specific SNP counts over
     ``n_sites_used``, and ``ratio_male_female_snps`` is ``male_snps / female_snps``; each is NaN
-    when its denominator is 0. ``log2_freq_ratio`` is log2 of the summed male over the summed
-    female frequencies of the window's pool-specific alleles (NaN without them, or if a sum is 0).
+    when its denominator is 0.
     """
     starts =np.arange(lo, hi if starts_end is None else min(starts_end, hi), p.output_resolution)
     ends = np.minimum(starts + p.window_size, hi)
@@ -331,7 +330,6 @@ def window_frame(
         zeros = np.zeros(0)
         hw, hb, nsite, sf, sm, het_f, het_m = (zeros,) * 7
         pca_sums = [zeros] * 6
-        spec_freq_f = spec_freq_m = zeros
     else:
         pos0 = stats.pos - 1
         # unusable sites (nan) contribute nothing to the window sums
@@ -340,12 +338,6 @@ def window_frame(
         sf, sm = stats.female_specific.astype(float), stats.male_specific.astype(float)
         het_f, het_m = stats.het_f, stats.het_m
         pca_sums = _pca_site_sums(stats, hb > 0)
-        # frequencies of the alleles specific to either pool, summed per site
-        any_spec = np.zeros(stats.freq_f.shape, dtype=bool)
-        for mask_k in ((k, m) for (_, k), m in stats.spec.items()):
-            any_spec[:, mask_k[0]] |= mask_k[1]
-        spec_freq_f = np.where(any_spec, np.nan_to_num(stats.freq_f), 0.0).sum(axis=1)
-        spec_freq_m = np.where(any_spec, np.nan_to_num(stats.freq_m), 0.0).sum(axis=1)
     i, j = np.searchsorted(pos0, starts, "left"), np.searchsorted(pos0, ends, "left")
 
     def wsum(x: np.ndarray) -> np.ndarray:
@@ -354,9 +346,6 @@ def window_frame(
 
     sum_hw, sum_hb, n_sites_used = wsum(hw), wsum(hb), wsum(nsite)
     female_snps, male_snps = wsum(sf), wsum(sm)
-    freq_ratio = _ratio_or_nan(wsum(spec_freq_m), wsum(spec_freq_f))
-    with np.errstate(divide="ignore"):
-        log2_freq_ratio = np.where(freq_ratio > 0, np.log2(freq_ratio), np.nan)
     # SNP sites of the window left out of the statistics: below min depth, or no difference
     n_sites_dropped = (j - i) - n_sites_used
     pc1_female, pc1_male, pc1_var = _pool_axes(n_sites_used, *(wsum(x) for x in pca_sums))
@@ -443,7 +432,6 @@ def window_frame(
             "prop_female_snps": _ratio_or_nan(female_snps, n_sites_used),
             "prop_male_snps": _ratio_or_nan(male_snps, n_sites_used),
             "ratio_male_female_snps": _ratio_or_nan(male_snps, female_snps),
-            "log2_freq_ratio": log2_freq_ratio,
             "depth_female": mean_depth(depth_f),
             "depth_male": mean_depth(depth_m),
             "avg_mapq_female": mean_mapq(mapq_f),

@@ -87,7 +87,7 @@ log), a line is logged every 5% instead.
 ## Outputs (in the output directory)
 
 - `windows.tsv`: one row per sliding window: `contig start end pos n_sites_used n_sites_dropped n_callable_sites fst pc1_female pc1_male pc1_var avg_het_female
-  avg_het_male pi_female pi_male female_snps male_snps prop_female_snps prop_male_snps ratio_male_female_snps log2_freq_ratio depth_female depth_male avg_mapq_female avg_mapq_male prop_multiallelic_sites n_indels prop_indels prop_multimap_female prop_multimap_male rel_depth_female rel_depth_male depth_ratio_log2 sex_linkage_score`. `pos` is the window
+  avg_het_male pi_female pi_male female_snps male_snps prop_female_snps prop_male_snps ratio_male_female_snps depth_female depth_male avg_mapq_female avg_mapq_male prop_multiallelic_sites n_indels prop_indels prop_multimap_female prop_multimap_male rel_depth_female rel_depth_male depth_ratio_log2 sex_linkage_score`. `pos` is the window
   centre. `n_sites_used`, `n_sites_dropped` and `n_callable_sites` count the window's sites (see
   [Site counts](#site-counts)).
   `pc1_female`, `pc1_male` and `pc1_var` are the loadings of each pool on the first axis of a PCA of the
@@ -304,9 +304,7 @@ those of its own pool only.
   so a multiallelic site can give a row per allele). Window columns
   `female_snps` / `male_snps` count such sites. `prop_female_snps` / `prop_male_snps` divide those counts by
   `n_sites_used` (the window's SNPs), and `ratio_male_female_snps` is `male_snps / female_snps`
-  (each `NA` when its denominator is 0). `log2_freq_ratio` is `log2(male frequency / female frequency)` of
-  each specific allele in `pool_specific_snps.tsv` (`NA` if either is 0); in `windows.tsv` it is the log2 of the
-  summed male over the summed female frequencies of the window's specific alleles (`NA` without any, or if a sum is 0).
+  (each `NA` when its denominator is 0).
 
 ### Sex-linkage score
 

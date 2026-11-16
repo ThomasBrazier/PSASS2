@@ -166,10 +166,6 @@ def test_window_frame(pool_vcf):
     assert row.prop_female_snps == pytest.approx(0.5)
     assert row.prop_male_snps == pytest.approx(0.25)
     assert row.ratio_male_female_snps == pytest.approx(0.5)
-    # specific alleles of the window: female at 0.5 / male at 1 (female-specific), and the reverse
-    sum_f = sum(np.nansum(s.freq_f[m, k]) for (_, k), m in s.spec.items() if m.any())
-    sum_m = sum(np.nansum(s.freq_m[m, k]) for (_, k), m in s.spec.items() if m.any())
-    assert row.log2_freq_ratio == pytest.approx(np.log2(sum_m / sum_f))
     # the 5th site (pos 20) is below min depth in the female pool
     assert row.n_sites_dropped == 1
     assert row.n_callable_sites == 40

@@ -902,7 +902,6 @@
       pi_male: "Male pool nucleotide diversity per callable base.",
       female_snps: "Sites with an allele at the heterozygous frequency in the female pool and the homozygous one in the male pool.",
       male_snps: "Sites with an allele at the heterozygous frequency in the male pool and the homozygous one in the female pool.",
-      log2_freq_ratio: "log2 of the summed male over the summed female frequencies of the window's pool-specific alleles (NA without any, or if a sum is 0).",
       prop_female_snps: "Female-specific SNPs over the SNPs used in the window (NA without used sites).",
       prop_male_snps: "Male-specific SNPs over the SNPs used in the window (NA without used sites).",
       ratio_male_female_snps: "Male-specific SNPs divided by female-specific SNPs (NA without female-specific SNPs).",
