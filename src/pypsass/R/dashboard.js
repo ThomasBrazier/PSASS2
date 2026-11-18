@@ -35,7 +35,9 @@
     yRanges: new Map(), // y range set with the mouse, by panel ("table:metric")
   };
   const DEPTH_RANGE = [0, 6]; // default y range of the relative depth
-  const defaultYRange = (metric) => (/^rel_depth_/.test(metric) ? DEPTH_RANGE : null);
+  const RATIO_RANGE = [0, 3]; // default y range of the female / male depth ratio
+  const defaultYRange = (metric) =>
+    metric === "depth_ratio" ? RATIO_RANGE : /^rel_depth_/.test(metric) ? DEPTH_RANGE : null;
   let panelIds = []; // panel of each y axis, in order
 
   // Rows of each table by contig, so that a selection costs its own size only.
@@ -126,11 +128,12 @@
 
   // Female-specific SNPs in excess (positive) in the female colour, male-specific (negative) in
   // the male one, no difference in grey; the line joining the windows stays neutral.
-  function signedTrace(values, axis, mode) {
+  // `centre` is the value of no difference: 0 for SNP counts, 1 for the depth ratio.
+  function signedTrace(values, axis, mode, centre) {
     const t = trace(values, axis, COLORS.ink, "", mode);
     const tone = (color, odd) => (mode === "markers" && odd ? ALTERNATE[color] : color);
     t.marker.color = values.y.map((y, i) =>
-      tone(y > 0 ? COLORS.female : y < 0 ? COLORS.male : COLORS.ink, values.odd[i]));
+      tone(y > centre ? COLORS.female : y < centre ? COLORS.male : COLORS.ink, values.odd[i]));
     return t;
   }
 
@@ -144,7 +147,8 @@
     if (key === "windows") {
       const mode = contigs.length === 1 ? "lines+markers" : "markers";
       const values = points(key, "", metric, contigs, offsets);
-      if (metric === "diff_female_male_snps") return [signedTrace(values, axis, mode)];
+      if (metric === "diff_female_male_snps") return [signedTrace(values, axis, mode, 0)];
+      if (metric === "depth_ratio") return [signedTrace(values, axis, mode, 1)];
       return [trace(values, axis, windowColor(metric), "", mode)];
     }
     if (key === "snps") {
@@ -975,6 +979,7 @@
       prop_multimap_male: "Share of the male pool's read bases from multimapping reads.",
       rel_depth_female: "Female window depth divided by the pool's median window depth.",
       rel_depth_male: "Male window depth divided by the pool's median window depth.",
+      depth_ratio: "Female relative depth / male relative depth: 1 equal depth, above 1 more female depth, below 1 more male depth.",
       depth_ratio_log2: "log2(female relative depth / male relative depth).",
       sex_linkage_score: "Mean robust z-score of Fst, |depth log2 ratio|, specific-SNP density and |pi difference|; positive when the male pool carries the specific SNPs (XY-like), negative for female (ZW-like).",
     },

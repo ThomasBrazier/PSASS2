@@ -21,12 +21,12 @@ DPI = 300
 JPEG_QUALITY = 95
 MAX_LABELLED_CONTIGS = 30
 MIN_LABEL_GAP = 0.03 # fraction of the genome between contig labels, so that they never overlap
-MAX_RATIO = 3 # log2 depth ratios are squished to +/- this value
+MAX_RATIO = 3 # depth ratios (F/M, natural scale) are squished to 0 - this value
 
 FST_LABEL = expression(F[ST])
-RATIO_LABEL = expression(log[2] ~ "depth ratio (F/M)")
+RATIO_LABEL = "Depth ratio (F/M)"
 PI_LABEL = expression("Nucleotide diversity" ~ (pi))
-DISPLAY_NOTE = paste0("FST clipped to 0-1 for display; log2 depth ratio limited to +/-", MAX_RATIO,
+DISPLAY_NOTE = paste0("FST clipped to 0-1 for display; depth ratio limited to 0-", MAX_RATIO,
                        ".")
 
 theme_pypsass = function() {
@@ -57,7 +57,7 @@ prepare_windows = function(windows, contigs) {
   windows$contig = as.character(windows$contig)
   windows$diff_snps = windows$female_snps - windows$male_snps
   windows$fst_plot = pmin(pmax(windows$fst, 0), 1)
-  windows$ratio_plot = pmin(pmax(windows$depth_ratio_log2, -MAX_RATIO), MAX_RATIO)
+  windows$ratio_plot = pmin(pmax(windows$depth_ratio, 0), MAX_RATIO)
   windows[windows$contig %in% contigs$contig, ]
 }
 
@@ -123,10 +123,8 @@ snp_scale = function(max_snps) {
 
 fst_scale = function() scale_y_continuous(limits = c(0, 1), expand = expansion(mult = 0.02))
 
-ratio_scale = function(ratio) {
-  largest = suppressWarnings(max(abs(ratio), na.rm = TRUE))
-  limit = if (is.finite(largest) && largest > 0) min(MAX_RATIO, largest) else 1
-  scale_y_continuous(limits = c(-limit, limit), expand = expansion(mult = 0.05))
+ratio_scale = function() {
+  scale_y_continuous(limits = c(0, MAX_RATIO), expand = expansion(mult = 0.05))
 }
 
 # Female-minus-male SNPs: female colour above 0, male colour below, neutral at 0.
@@ -182,6 +180,38 @@ max_snps = function(data) {
 
 ratio_guide = function() geom_hline(yintercept = 0, colour = GUIDE, linewidth = 0.25)
 
+# Depth ratio F/M: 1 means equal depth; female colour above 1, male colour below.
+depth_guide = function() geom_hline(yintercept = 1, colour = GUIDE, linewidth = 0.25)
+
+depth_panel = function(data, layout, show_x) {
+  data$sign_shade = sign_colour(data$ratio_plot - 1, data$shade)
+  ggplot(data, aes(x = .data$x, y = .data$ratio_plot, colour = .data$sign_shade)) +
+    geom_point(size = 0.25, stroke = 0, alpha = 0.8, shape = 16, na.rm = TRUE) +
+    scale_colour_manual(values = sign_palette()) +
+    ratio_scale() +
+    genome_x_scale(layout, show_x) +
+    labs(y = RATIO_LABEL) +
+    theme_pypsass() +
+    theme(
+      axis.text.x = if (show_x) element_text(angle = 45, hjust = 1) else element_blank(),
+      axis.ticks.x = if (show_x) element_line(linewidth = 0.3) else element_blank()
+    ) +
+    depth_guide()
+}
+
+depth_contig_panel = function(data, x_name) {
+  data$ratio_sign = sign_colour(data$ratio_plot - 1)
+  ggplot(data, aes(x = .data$x, y = .data$ratio_plot)) +
+    geom_line(colour = NEUTRAL[["light"]], linewidth = 0.3, na.rm = TRUE) +
+    geom_point(aes(colour = .data$ratio_sign), size = 0.35, stroke = 0, shape = 16, na.rm = TRUE) +
+    scale_colour_manual(values = sign_palette()) +
+    ratio_scale() +
+    scale_x_continuous(expand = expansion(mult = 0.01)) +
+    labs(x = x_name, y = RATIO_LABEL) +
+    theme_pypsass() +
+    depth_guide()
+}
+
 stack_panels = function(panels, heights, caption = NULL) {
   wrap_plots(panels, ncol = 1) +
     plot_layout(heights = heights) +
@@ -197,8 +227,7 @@ manhattan_figure = function(data, layout) {
       genome_panel(data, "female_snps", "Female SNPs", FEMALE, snps, layout, FALSE),
       diff_panel(data, layout, FALSE),
       genome_panel(data, "fst_plot", FST_LABEL, NEUTRAL, fst_scale(), layout, FALSE),
-      genome_panel(data, "ratio_plot", RATIO_LABEL, NEUTRAL, ratio_scale(data$ratio_plot),
-                   layout, TRUE) + ratio_guide()
+      depth_panel(data, layout, TRUE)
     ),
     c(1, 1, 1, 1, 1.25),
     DISPLAY_NOTE
@@ -231,8 +260,7 @@ contig_figure = function(data, contig) {
         no_x,
       diff_contig_panel(data, x_name) + no_x,
       contig_panel(data, "fst_plot", FST_LABEL, NEUTRAL[["dark"]], fst_scale(), x_name) + no_x,
-      contig_panel(data, "ratio_plot", RATIO_LABEL, NEUTRAL[["dark"]],
-                   ratio_scale(data$ratio_plot), x_name) + ratio_guide()
+      depth_contig_panel(data, x_name)
     ),
     c(1, 1, 1, 1, 1.1),
     DISPLAY_NOTE
@@ -309,11 +337,19 @@ circos_data = function(windows, layout) {
   )
 }
 
-# sgtr colours each point from its value: female above 0, male below.
-sign_circos_colour = function(value) {
-  ifelse(is.na(value) | value == 0, NEUTRAL[["dark"]],
-         ifelse(value > 0, FEMALE[["dark"]], MALE[["dark"]]))
+# sgtr colours each point from its value: female above `centre`, male below. The functions are
+# saved in circos.rds, so they carry their colours instead of reading this script's globals.
+circos_colour_by_sign = function(centre, female, male, neutral) {
+  force(centre); force(female); force(male); force(neutral)
+  function(value) {
+    ifelse(is.na(value) | value == centre, neutral, ifelse(value > centre, female, male))
+  }
 }
+
+sign_circos_colour = circos_colour_by_sign(0, FEMALE[["dark"]], MALE[["dark"]], NEUTRAL[["dark"]])
+
+# Depth ratio: female colour above 1 (more female depth), male below.
+depth_circos_colour = circos_colour_by_sign(1, FEMALE[["dark"]], MALE[["dark"]], NEUTRAL[["dark"]])
 
 circos_tracks = function(data) {
   snps = c(0, max(1, suppressWarnings(max(data$Snps_females, data$Snps_males, na.rm = TRUE))))
@@ -326,8 +362,8 @@ circos_tracks = function(data) {
     sgtr::single_metric_track("Snps_males", label = "M SNPs", colors = MALE[["dark"]], ylim = snps),
     sgtr::single_metric_track("Snps_diff", label = "F - M SNPs", colors = sign_circos_colour,
                               ylim = c(-diff_limit, diff_limit)),
-    sgtr::single_metric_track("Depth_ratio", label = "Depth", colors = NEUTRAL[["dark"]],
-                              ylim = c(-MAX_RATIO, MAX_RATIO))
+    sgtr::single_metric_track("Depth_ratio", label = "Depth ratio", colors = depth_circos_colour,
+                              ylim = c(0, MAX_RATIO))
   )
 }
 

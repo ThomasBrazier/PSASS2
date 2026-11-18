@@ -139,15 +139,13 @@ def page(browser, dashboard):
 
 
 def test_defaults(page):
-    assert page.plot(PANELS) == ["fst", "female_snps", "male_snps", "diff_female_male_snps", "depth_ratio_log2"]
+    assert page.plot(PANELS) == ["fst", "female_snps", "male_snps", "diff_female_male_snps", "depth_ratio"]
     assert page.count() == len(LENGTHS)
-    assert page.plot("g.layout.xaxis.anchor") == "y4"  # the axis is under the last panel
-    assert page.plot("g.data.map(d => d.marker.color)") == [
-        "#222222",
-        "#D55E00",
-        "#0072B2",
-        "#222222",
-    ]
+    assert page.plot("g.layout.xaxis.anchor") == "y5"  # the axis is under the last panel
+    colours = page.plot("g.data.map(d => [...new Set([d.marker.color].flat())].sort())")
+    # alternate contigs use a lighter shade; the signed panels (difference, depth ratio) mix colours
+    assert [c in tones for c, tones in zip(["#222222", "#D55E00", "#0072B2"], colours)] == [True] * 3
+    assert {"#D55E00", "#0072B2"} & (set(colours[3]) | set(colours[4]))
 
 
 def test_search_hides_the_other_contigs(page):
@@ -677,7 +675,7 @@ def test_relative_depth_defaults_to_0_6(page):
     )
     depth = [r for r in ranges if "rel_depth_female" in r[0]]
     assert depth and depth[0][2] == [0, 6]
-    assert all(r[1] for r in ranges if "rel_depth" not in r[0])
+    assert all(r[1] for r in ranges if "rel_depth_" not in r[0] and "depth_ratio" not in r[0])
 
 
 def test_y_axis_wheel_drag_and_reset(page):

@@ -87,7 +87,7 @@ log), a line is logged every 5% instead.
 ## Outputs (in the output directory)
 
 - `windows.tsv`: one row per sliding window: `contig start end pos n_sites_used n_sites_dropped n_callable_sites fst pc1_female pc1_male pc1_var avg_het_female
-  avg_het_male pi_female pi_male female_snps male_snps prop_female_snps prop_male_snps ratio_male_female_snps diff_female_male_snps depth_female depth_male avg_mapq_female avg_mapq_male prop_multiallelic_sites n_indels prop_indels prop_multimap_female prop_multimap_male rel_depth_female rel_depth_male depth_ratio_log2 sex_linkage_score`. `pos` is the window
+  avg_het_male pi_female pi_male female_snps male_snps prop_female_snps prop_male_snps ratio_male_female_snps diff_female_male_snps depth_female depth_male avg_mapq_female avg_mapq_male prop_multiallelic_sites n_indels prop_indels prop_multimap_female prop_multimap_male rel_depth_female rel_depth_male depth_ratio depth_ratio_log2 sex_linkage_score`. `pos` is the window
   centre. `n_sites_used`, `n_sites_dropped` and `n_callable_sites` count the window's sites (see
   [Site counts](#site-counts)).
   `pc1_female`, `pc1_male` and `pc1_var` are the loadings of each pool on the first axis of a PCA of the
@@ -97,7 +97,9 @@ log), a line is logged every 5% instead.
   callable base (`NA` without callable bases). `pi_female` / `pi_male`
   are each pool's nucleotide diversity per callable base (see Method; `NA` without callable
   bases). Relative depth is the window depth divided by the pool's median window depth;
-  `depth_ratio_log2` is `log2(rel_depth_female / rel_depth_male)` (`NA` when undefined).
+  `depth_ratio` is `rel_depth_female / rel_depth_male` on its natural scale (1: equal depth) and
+  `depth_ratio_log2` its log2 (both `NA` when undefined). The figures and the dashboard show
+  `depth_ratio` (0 to 3, coloured by the pool with the higher depth).
   `sex_linkage_score` combines the sex signals into one signed score (see
   [Sex-linkage score](#sex-linkage-score)).
 - `summary.json`: the data of the dashboard's **Summary** sheet: per pool the uniquely mapped, multi-mapped and

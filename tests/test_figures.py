@@ -185,7 +185,7 @@ def window_table(path: Path, contigs: dict[str, int], step: int = 1000) -> Path:
                     "n_sites_used": 5, "fst": 0.1, "avg_het_female": 0.2, "avg_het_male": 0.2,
                     "pi_female": 0.01, "pi_male": 0.01, "female_snps": 0, "male_snps": rank, "diff_female_male_snps": -rank,
                     "depth_female": 30, "depth_male": 30, "rel_depth_female": 1,
-                    "rel_depth_male": 1, "depth_ratio_log2": 0,
+                    "rel_depth_male": 1, "depth_ratio": 1, "depth_ratio_log2": 0,
                 }
             )  # fmt: skip
     pd.DataFrame(rows).to_csv(path, sep="\t", index=False)

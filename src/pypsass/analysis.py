@@ -450,14 +450,19 @@ def window_frame(
 
 
 def add_relative_depth(windows: pd.DataFrame) -> pd.DataFrame:
-    """Add depth relative to each pool's median window depth, and log2(female / male)."""
+    """Add depth relative to each pool's median window depth, and the female / male ratio.
+
+    ``depth_ratio`` is the ratio on its natural scale (1: equal depth), ``depth_ratio_log2`` its log2.
+    """
     out = windows.copy()
     for pool in ("female", "male"):
         med = out[f"depth_{pool}"].median()
         out[f"rel_depth_{pool}"] = out[f"depth_{pool}"] / med if med > 0 else np.nan
     with np.errstate(divide="ignore", invalid="ignore"):
-        ratio = np.log2(out["rel_depth_female"] / out["rel_depth_male"])
-    out["depth_ratio_log2"] = pd.Series(ratio, index=out.index).replace([np.inf, -np.inf], np.nan)
+        ratio = out["rel_depth_female"] / out["rel_depth_male"]
+        log_ratio = np.log2(ratio)
+    out["depth_ratio"] = pd.Series(ratio, index=out.index).replace([np.inf, -np.inf], np.nan)
+    out["depth_ratio_log2"] = pd.Series(log_ratio, index=out.index).replace([np.inf, -np.inf], np.nan)
     return out
 
 

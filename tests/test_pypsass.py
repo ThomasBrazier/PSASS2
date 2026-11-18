@@ -224,6 +224,7 @@ def test_run_analysis(bams, pool_vcf, tmp_path):
     assert win.loc["chr1", "depth_male"] == 1
     # relative to the median window depth: female 0.2, male 1 -> (0.4 / 0.2) / 1 = 2
     assert win.loc["chr1", "depth_ratio_log2"] == pytest.approx(1.0)
+    assert win.loc["chr1", "depth_ratio"] == pytest.approx(2.0)
     assert win.loc["chr2", "female_snps"] == 0
     snps = pd.read_csv(out.snps, sep="\t")
     assert snps[["pos", "pool", "allele"]].values.tolist() == [
