@@ -7,7 +7,9 @@ data-test/
 results*/
 .claude/
 .devcontainer/
-
+.gitignore
+.python-version
+differences_psass_pypsass.txt
 # C extensions
 *.so
 

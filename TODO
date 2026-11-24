@@ -1,12 +1,11 @@
 [ ] List + summary statistics (number, %) of unmapped reads
+[ ] In qc_report.txt add % to numbers
 [x] Rescale y axis for coverage/depth
 [ ] --biallelic-snps
 [ ] Print number of variants/indels/filtered sites at startup + number of contigs analyzed (discarded)
 [x] Add a progress bar (i/n_contig_total + % of genome length processed)
 [x] Speed optimization/parallelization
-[ ] Save progress at each contig; restart from progress
 [ ] Save output/intermediate files, just regenerate figures --figures
-[ ] In qc_report.txt add % in addition to numbers
 [x] Plot the reads in the dashboard (IGV-like)
 [ ] Dashboard. download plot as R/ggplot code
 [ ] Plot expectation lines on figures (e.g., coverage 0.5x or 2x mean coverage)
@@ -20,7 +19,7 @@
 [x] Plots. Alternate two tones for consecutive contigs
 [x] Dashboard. rescale Y axis with mouse
 [ ] Dashboard, add a gff track layer
-[ ] Dashboard. Une barre a deplacer pour aligner les tracks
+[x] Dashboard. Une barre a deplacer pour aligner les tracks
 
 [ ] Model heterogeneity
 [ ] Identification of significant peaks
@@ -34,9 +33,9 @@ biallelic site = a site hom in one sex and het in the other
 | `--freq-hom`, `--range-hom` | 1, 0.05 | frequency (± range) of that allele in the other pool |
 
 
-[ ] pyPSASS loses about 20% of the VCF records, though, because freebayes merges nearby
+[x] pyPSASS loses about 20% of the VCF records, though, because freebayes merges nearby
   variants into complex records that pyPSASS drops.
-[ ] gVCF: not supported (decided to drop it); n_callable_sites comes from BAM depth
+[x] gVCF: not supported (decided to drop it); n_callable_sites comes from BAM depth
 
 [ ] PSASS --group-snps   
 [ ] PSASS makes its own pileup (psass pileup) and analyses every base of the genome. pyPSASS takes allele counts from the
