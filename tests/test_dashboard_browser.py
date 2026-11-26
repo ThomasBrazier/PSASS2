@@ -7,11 +7,12 @@ import pandas as pd
 import pysam
 import pytest
 
+from pypsass.analysis import run_analysis
 from pypsass.figures import IgvInfo, render_dashboard
 from pypsass.view import write_dashboard_files
 
 from .conftest import make_bam
-from .test_figures import needs_r, snp_tables, window_table
+from .test_figures import SMALL, needs_r, snp_tables, window_table
 from .test_view import start_server
 
 sync_api = pytest.importorskip("playwright.sync_api")
@@ -135,6 +136,18 @@ def page(browser, dashboard):
     yield opened
     assert opened.errors == []
     assert opened.requests == []
+    opened.page.close()
+
+
+def test_segregation_charts(browser, bams, pool_vcf, tmp_path):
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL)
+    opened = Page(browser, out.dashboard).ready()
+    opened.page.click("#tab-summary")
+    opened.settle()
+    for chart in ("segregation-freq-plot", "segregation-depth-plot"):
+        opened.page.wait_for_selector(f"#{chart} .heatmaplayer")
+        assert opened.page.locator(f"#{chart}").bounding_box()["height"] > 500
+    assert opened.errors == []
     opened.page.close()
 
 

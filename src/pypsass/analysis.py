@@ -31,6 +31,7 @@ from .figures import IgvInfo, check_r, render_dashboard, render_figures
 from .mask import BedMask
 from .poolsfs import detected, fold, pool_sfs
 from .progress import Progress
+from .segregation import FREQ_BINS, frequency_histogram, psass_bands, segregation_summary
 from .vcf import read_vcf_counts, vcf_contigs
 from .view import DASHBOARD_NAME, FILES_NAME, write_dashboard_files
 
@@ -788,6 +789,10 @@ class GenomeSums:
     # biallelic sites by (ALT reads, depth), for the pool-model SFS
     pool_counts_female: Counter = field(default_factory=Counter)
     pool_counts_male: Counter = field(default_factory=Counter)
+    # biallelic sites by (male, female) ALT frequency bin
+    freq_hist: np.ndarray = field(
+        default_factory=lambda: np.zeros((FREQ_BINS, FREQ_BINS), dtype=np.int64)
+    )
 
     def __add__(self, other: GenomeSums) -> GenomeSums:
         return GenomeSums(
@@ -808,6 +813,7 @@ class GenomeSums:
             self.sfs_skipped_male + other.sfs_skipped_male,
             self.pool_counts_female + other.pool_counts_female,
             self.pool_counts_male + other.pool_counts_male,
+            self.freq_hist + other.freq_hist,
         )
 
 
@@ -836,6 +842,10 @@ def genome_sums(
     sums.n_usable = int(usable.sum())
     sums.sum_hw, sums.sum_hb = float(stats.hw[usable].sum()), float(stats.hb[usable].sum())
     biallelic = own & (stats.n_alleles == 2)
+    if biallelic.any():  # frequencies are NaN below --min-depth: those sites are not counted
+        sums.freq_hist = frequency_histogram(
+            stats.freq_f[biallelic, 1], stats.freq_m[biallelic, 1]
+        )
     for pool, table in (("female", counts.female), ("male", counts.male)):
         depth = table.sum(axis=1)
         eligible = biallelic & (depth >= p.sfs_samples)
@@ -1246,6 +1256,12 @@ def run_analysis(
     for result in results[1:]:
         genome = genome + result.genome
     summary = build_summary(reads, depth_rows, genome, params)
+    summary["segregation"] = segregation_summary(
+        genome.freq_hist,
+        windows["rel_depth_female"].to_numpy(dtype=float),
+        windows["rel_depth_male"].to_numpy(dtype=float),
+        psass_bands(params.freq_het, params.range_het, params.freq_hom, params.range_hom),
+    )
 
     output_dir.mkdir(parents=True, exist_ok=True)
     out = _output_paths(output_dir, plot)

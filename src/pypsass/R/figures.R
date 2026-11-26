@@ -443,6 +443,75 @@ pool_sfs_figure = function(summary) {
     theme(legend.position = "top", plot.title = element_text(size = 9))
 }
 
+# --- observed vs expected segregation, from summary.json ---
+
+SYSTEM_COLOURS = c(autosomal = NEUTRAL[["dark"]], XY = MALE[["dark"]], ZW = FEMALE[["dark"]])
+
+# Non-empty bins of a counts[male, female] matrix, bins centred on multiples of step.
+heatmap_cells = function(histogram) {
+  counts = histogram$counts
+  at = which(counts > 0, arr.ind = TRUE)
+  data.frame(x = (at[, 2] - 1) * histogram$step, y = (at[, 1] - 1) * histogram$step,
+             count = counts[at])
+}
+
+segregation_base = function(histogram, what) {
+  ggplot() +
+    geom_tile(aes(x, y, fill = count), heatmap_cells(histogram), width = histogram$step,
+              height = histogram$step) +
+    scale_fill_gradient(low = "#E4E4E4", high = "#101010", trans = "log10", name = what) +
+    scale_colour_manual(values = SYSTEM_COLOURS, name = "Expected",
+                        limits = names(SYSTEM_COLOURS)) +
+    theme_pypsass() +
+    theme(legend.position = "right", plot.title = element_text(size = 9),
+          panel.grid.major.y = element_blank())
+}
+
+segregation_frequency_figure = function(segregation) {
+  lines = segregation$lines
+  bands = segregation$bands
+  bands$fill = ifelse(bands$pool == "male", MALE[["dark"]], FEMALE[["dark"]])
+  segregation_base(segregation$frequencies, "Sites") +
+    geom_rect(aes(xmin = x0, xmax = x1, ymin = y0, ymax = y1), bands, fill = bands$fill,
+              alpha = 0.12) +
+    geom_segment(aes(x0, y0, xend = x1, yend = y1, colour = system), lines, linewidth = 0.5,
+                 linetype = ifelse(lines$dashed, "42", "solid")) +
+    geom_point(aes(x, y, colour = system), segregation$dots, size = 2) +
+    geom_text(aes(label_x, label_y, label = label, angle = angle, hjust = hjust), lines,
+              size = 2, colour = unname(SYSTEM_COLOURS[lines$system])) +
+    coord_equal(xlim = c(-0.02, 1.02), ylim = c(-0.02, 1.02), expand = FALSE) +
+    labs(x = "Female pool ALT frequency", y = "Male pool ALT frequency",
+         title = "Allele frequencies: observed and expected",
+         caption = paste0(format(segregation$frequencies$n_sites, big.mark = ","),
+                          " biallelic SNPs. Shaded: male- (blue) and female-specific ",
+                          "(orange) SNP bands."))
+}
+
+segregation_depth_figure = function(segregation) {
+  depth = segregation$depth
+  points = segregation$depth_points
+  # labels to the right of their point, centred above it near the right edge
+  edge = points$x >= 2
+  points$hjust = ifelse(edge, 0.5, 0)
+  points$label_x = points$x + ifelse(edge, 0, 0.05)
+  points$label_y = points$y + ifelse(edge, 0.12, 0.07)
+  # the normal windows lie along the diagonal: its label goes below and to the right of them
+  normal = points$x == 1 & points$y == 1
+  points$label_x[normal] = 1.2
+  points$label_y[normal] = 0.88
+  segregation_base(depth, "Windows") +
+    geom_point(aes(x, y, colour = system), points, size = 2.5, shape = 21, fill = "white",
+               stroke = 1) +
+    geom_text(aes(label_x, label_y, label = label, hjust = hjust), points, size = 2,
+              colour = unname(SYSTEM_COLOURS[points$system])) +
+    coord_equal(xlim = c(-0.05, 2.5), ylim = c(-0.05, 2.5), expand = FALSE) +
+    labs(x = "Female relative depth", y = "Male relative depth",
+         title = "Relative depth: observed and expected",
+         caption = paste0(format(depth$n_windows, big.mark = ","), " windows (",
+                          depth$n_outside, " beyond the axes). Expectations assume a reference ",
+                          "of the homogametic sex."))
+}
+
 # --- selection of the per-contig figures ---
 
 top_contigs = function(windows, layout, n) {
@@ -500,6 +569,13 @@ main = function(args) {
     if (!is.null(summary$pools$female$sfs_pool) || !is.null(summary$pools$male$sfs_pool)) {
       save_figure(pool_sfs_figure(summary), file.path(figure_dir, "sfs_pool"), 90)
     }
+  }
+
+  if (length(args) == 6 && !is.null(summary$segregation)) {
+    save_figure(segregation_frequency_figure(summary$segregation),
+                file.path(figure_dir, "segregation_frequencies"), 150)
+    save_figure(segregation_depth_figure(summary$segregation),
+                file.path(figure_dir, "segregation_depth"), 150)
   }
 
   selected = top_contigs(windows, layout, n_top)

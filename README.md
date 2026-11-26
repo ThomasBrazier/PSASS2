@@ -150,6 +150,8 @@ Each figure is a JPEG (180 mm wide, 300 dpi) with an RDS file of the same name, 
 | `diversity` | π and mean heterozygosity of each pool along the genome |
 | `circos` | the same tracks as `manhattan` (the difference as one track coloured by sign) in a circular plot made with [sgtr](https://github.com/SexGenomicsToolkit/sgtr) (not with `--region`) |
 | `sfs_folded`, `sfs_unfolded` | the folded (minor allele) and unfolded (ALT allele) site frequency spectra of the two pools, from `summary.json`; each is its own figure |
+| `segregation_frequencies` | heatmap of the female vs male ALT frequency of the biallelic SNPs, with the [expected position of each segregation case](#observed-and-expected-segregation) |
+| `segregation_depth` | heatmap of the female vs male relative depth of the windows, with the expected depth classes |
 | `sfs_pool` | the folded [pool-model SFS](#pool-model-sfs), only with a pool size |
 | `contigs/<contig>` | the `manhattan` panels along one contig, for the `--figure-contigs` contigs with the highest window count of pool-specific SNPs (`female_snps + male_snps`) |
 
@@ -347,6 +349,22 @@ likelihood.
 
 The pool sampling model follows Futschik & Schlötterer (2010, *Genetics* 186: 207). It is not their
 estimator of diversity, nor the error-robust tests of Achaz (2008, *Genetics* 179: 1409).
+
+### Observed and expected segregation
+
+Two descriptive plots, also on the dashboard's **Summary** sheet, set the data against the
+expectations of Figure 1 of the modelling proposal (`modelling_sex_linked_sites.md`). No model is
+fitted. Their data are in `summary.json` (`segregation`).
+
+- **Frequencies.** Biallelic SNPs with depth of at least `--min-depth` in both pools, by female
+  (x) and male (y) ALT frequency, in bins 0.02 wide. Lines: autosomal `(f, f)`, the XY subtypes
+  (blue) and ZW subtypes (orange) as `f` goes from 0 to 1; dots: fixed X–Y or Z–W differences;
+  shaded boxes: where the `--freq-het` / `--freq-hom` bands call a pool-specific SNP.
+- **Relative depth.** Windows of `windows.tsv` by `rel_depth_female` (x) and `rel_depth_male` (y),
+  from 0 to 2.5 in bins 0.05 wide; windows beyond are counted but not drawn. Points: the expected
+  depth classes with a reference of the homogametic sex.
+
+Colour shows the count on a log scale.
 
 ### Sex-linkage score
 

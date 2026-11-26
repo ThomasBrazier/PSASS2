@@ -1299,9 +1299,106 @@
     }
   }
 
+  // Observed female / male histograms with the expected position of each segregation case.
+  const SYSTEM_COLORS = { autosomal: "#222222", XY: "#0072B2", ZW: "#D55E00" };
+  const SEGREGATION_CHARTS = ["segregation-freq-plot", "segregation-depth-plot"];
+
+  function segregationChart(id, histogram, theory, layout) {
+    const chart = document.createElement("div");
+    chart.id = id;
+    element("summary").appendChild(chart);
+    const centres = histogram.counts.map((_, i) => +(i * histogram.step).toFixed(4));
+    const heatmap = {
+      type: "heatmap", x: centres, y: centres, hoverongaps: false, showlegend: false,
+      z: histogram.counts.map((row) => row.map((n) => (n > 0 ? Math.log10(n) : null))),
+      customdata: histogram.counts,
+      colorscale: [[0, "#e4e4e4"], [1, "#101010"]],
+      colorbar: { title: "log10 count", thickness: 12, len: 0.5, y: 0.2 },
+      hovertemplate: "female %{x}<br>male %{y}<br>count %{customdata}<extra></extra>",
+    };
+    // the size comes from the CSS, so that it holds when the sheet is shown and resized
+    Plotly.newPlot(
+      chart,
+      [heatmap, ...theory],
+      Object.assign(
+        { margin: { l: 60, r: 20, t: 40, b: 50 }, legend: { x: 1.02, y: 1 }, hovermode: "closest" },
+        layout
+      ),
+      { displaylogo: false, responsive: true }
+    );
+  }
+
+  // one legend entry per system, which shows or hides all its lines and points
+  function theoryTraces(items, trace) {
+    const seen = new Set();
+    return items.map((item) => {
+      const first = !seen.has(item.system);
+      seen.add(item.system);
+      return {
+        type: "scatter", legendgroup: item.system, name: item.system, showlegend: first,
+        hovertemplate: item.label + "<extra></extra>", ...trace(item),
+      };
+    });
+  }
+
+  function squareAxes(xTitle, yTitle, range) {
+    const axis = (title) => ({ title, range, constrain: "domain", zeroline: false, showgrid: false });
+    return { xaxis: axis(xTitle), yaxis: { ...axis(yTitle), scaleanchor: "x" } };
+  }
+
+  function buildSegregation() {
+    const segregation = data.summary.segregation;
+    if (!segregation) return; // a summary.json from an older version
+    const lines = theoryTraces(segregation.lines, (line) => ({
+      mode: "lines", x: [line.x0, line.x1], y: [line.y0, line.y1],
+      line: { color: SYSTEM_COLORS[line.system], width: 2, dash: line.dashed ? "dash" : "solid" },
+    }));
+    const dots = theoryTraces(segregation.dots, (dot) => ({
+      mode: "markers", x: [dot.x], y: [dot.y], showlegend: false,
+      marker: { color: SYSTEM_COLORS[dot.system], size: 10 },
+    }));
+    segregationChart("segregation-freq-plot", segregation.frequencies, [...lines, ...dots], {
+      title: { text: "Allele frequencies: observed and expected", font: { size: 13 } },
+      ...squareAxes("Female pool ALT frequency", "Male pool ALT frequency", [-0.02, 1.02]),
+      shapes: segregation.bands.map((b) => ({
+        type: "rect", x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1, line: { width: 0 },
+        fillcolor: COLORS[b.pool], opacity: 0.12,
+      })),
+    });
+    const points = theoryTraces(segregation.depth_points, (point) => ({
+      mode: "markers", x: [point.x], y: [point.y],
+      marker: { color: "#fff", size: 11, line: { color: SYSTEM_COLORS[point.system], width: 2.5 } },
+    }));
+    segregationChart("segregation-depth-plot", segregation.depth, points, {
+      title: { text: "Relative depth: observed and expected", font: { size: 13 } },
+      ...squareAxes("Female relative depth", "Male relative depth", [-0.05, 2.5]),
+      annotations: segregation.depth_points.map((p) => {
+        // the normal windows lie along the diagonal: its label goes below and to the right
+        const normal = p.x === 1 && p.y === 1;
+        return {
+          x: normal ? 1.2 : p.x, y: normal ? 0.88 : p.y, text: p.label, showarrow: false,
+          yshift: normal ? 0 : 14, xanchor: p.x >= 2 ? "center" : "left",
+          font: { size: 11, color: SYSTEM_COLORS[p.system] },
+        };
+      }),
+    });
+    const note = document.createElement("p");
+    note.className = "note";
+    note.textContent =
+      "Frequencies: " + number.format(segregation.frequencies.n_sites) + " biallelic SNPs with " +
+      "depth of at least " + data.summary.min_depth + " in both pools. Lines give the expected " +
+      "ALT frequencies of each case as f goes from 0 to 1, dots the fixed differences (f = 1), " +
+      "shaded boxes the male- (blue) and female-specific (orange) SNP bands. Depth: " +
+      number.format(segregation.depth.n_windows) + " windows (" +
+      number.format(segregation.depth.n_outside) + " beyond the axes); the expected points " +
+      "assume a reference of the homogametic sex.";
+    element("summary").appendChild(note);
+  }
+
   function setupTabs() {
     if (!data.summary) return;
     buildSummary();
+    buildSegregation();
     const tabs = ["genome", "summary"];
     function show(name) {
       document.body.classList.toggle("summary-tab", name === "summary");
@@ -1309,7 +1406,7 @@
       tabs.forEach((t) => element("tab-" + t).setAttribute("aria-selected", String(t === name)));
       // a chart drawn while hidden has no size
       const charts = name === "summary"
-        ? ["sfs-plot", "sfs-unfolded-plot", "sfs-pool-plot"].map((id) => document.getElementById(id)).filter(Boolean)
+        ? ["sfs-plot", "sfs-unfolded-plot", "sfs-pool-plot", ...SEGREGATION_CHARTS].map((id) => document.getElementById(id)).filter(Boolean)
         : [plot];
       charts.forEach((c) => Plotly.Plots.resize(c));
     }

@@ -212,6 +212,14 @@ def test_pool_sfs_figure(bams, pool_vcf, tmp_path):
 
 
 @needs_r
+def test_segregation_figures(bams, pool_vcf, tmp_path):
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL)
+    assert out.figures is not None
+    for name in ("segregation_frequencies", "segregation_depth"):
+        assert_figure(out.figures / name)
+
+
+@needs_r
 def test_rds_files_can_be_modified(bams, pool_vcf, tmp_path):
     out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL)
     assert out.figures is not None

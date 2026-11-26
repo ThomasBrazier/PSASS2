@@ -76,3 +76,4 @@ body.summary-tab .genome-only { display: none !important; }
 #summary thead th { font-weight: 600; }
 #genome-fst { font-size: 15px; margin: 10px 0; }
 #sfs-plot, #sfs-pool-plot { max-width: 760px; }
+#segregation-freq-plot, #segregation-depth-plot { max-width: 720px; height: 600px; }

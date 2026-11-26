@@ -1254,3 +1254,24 @@ def test_summary_pool_model(bams, pool_vcf, tmp_path):
     assert unfolded["proportion"].to_numpy() == pytest.approx(
         pools["female"]["sfs_pool_unfolded"], abs=1e-5
     )
+
+
+def test_summary_segregation(bams, pool_vcf, tmp_path):
+    params = Params(min_depth=2, window_size=50, output_resolution=50)
+    results = []
+    for threads in (1, 2):
+        out = run_analysis(
+            pool_vcf, "F", "M", *bams, tmp_path / str(threads), params, plot=False, threads=threads
+        )
+        results.append(json.loads(out.summary.read_text())["segregation"])
+    one, two = results
+    assert one == two
+    # the biallelic sites with enough depth in both pools
+    expected = 0
+    for t in read_vcf_counts(pool_vcf, "F", "M"):
+        st = site_stats(t, params)
+        expected += int(((st.n_alleles == 2) & ~np.isnan(st.freq_f[:, 0])).sum())
+    assert one["frequencies"]["n_sites"] == expected > 0
+    windows = pd.read_csv(out.windows, sep="\t")
+    both = windows[["rel_depth_female", "rel_depth_male"]].notna().all(axis=1).sum()
+    assert one["depth"]["n_windows"] + one["depth"]["n_outside"] == both
