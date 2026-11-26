@@ -359,7 +359,7 @@ fitted. Their data are in `summary.json` (`segregation`).
 - **Frequencies.** Biallelic SNPs with depth of at least `--min-depth` in both pools, by female
   (x) and male (y) ALT frequency, in bins 0.02 wide. Lines: autosomal `(f, f)`, the XY subtypes
   (blue) and ZW subtypes (orange) as `f` goes from 0 to 1; dots: fixed X–Y or Z–W differences;
-  shaded boxes: where the `--freq-het` / `--freq-hom` bands call a pool-specific SNP.
+  boxes: where the `--freq-het` / `--freq-hom` bands call a pool-specific SNP.
 - **Relative depth.** Windows of `windows.tsv` by `rel_depth_female` (x) and `rel_depth_male` (y),
   from 0 to 2.5 in bins 0.05 wide; windows beyond are counted but not drawn. Points: the expected
   depth classes with a reference of the homogametic sex.

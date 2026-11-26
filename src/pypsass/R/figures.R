@@ -459,7 +459,7 @@ segregation_base = function(histogram, what) {
   ggplot() +
     geom_tile(aes(x, y, fill = count), heatmap_cells(histogram), width = histogram$step,
               height = histogram$step) +
-    scale_fill_gradient(low = "#E4E4E4", high = "#101010", trans = "log10", name = what) +
+    scale_fill_viridis_c(trans = "log10", name = what) +
     scale_colour_manual(values = SYSTEM_COLOURS, name = "Expected",
                         limits = names(SYSTEM_COLOURS)) +
     theme_pypsass() +
@@ -471,19 +471,25 @@ segregation_frequency_figure = function(segregation) {
   lines = segregation$lines
   bands = segregation$bands
   bands$fill = ifelse(bands$pool == "male", MALE[["dark"]], FEMALE[["dark"]])
+  # white under the boxes, lines and dots, so that they stand out from the dark cells
   segregation_base(segregation$frequencies, "Sites") +
-    geom_rect(aes(xmin = x0, xmax = x1, ymin = y0, ymax = y1), bands, fill = bands$fill,
-              alpha = 0.12) +
+    geom_rect(aes(xmin = x0, xmax = x1, ymin = y0, ymax = y1), bands, fill = NA,
+              colour = "white", linewidth = 0.9) +
+    geom_rect(aes(xmin = x0, xmax = x1, ymin = y0, ymax = y1), bands, fill = NA,
+              colour = bands$fill, linewidth = 0.35) +
+    geom_segment(aes(x0, y0, xend = x1, yend = y1), lines, colour = "white", linewidth = 1.2) +
     geom_segment(aes(x0, y0, xend = x1, yend = y1, colour = system), lines, linewidth = 0.5,
                  linetype = ifelse(lines$dashed, "42", "solid")) +
+    geom_point(aes(x, y), segregation$dots, colour = "white", size = 3) +
     geom_point(aes(x, y, colour = system), segregation$dots, size = 2) +
-    geom_text(aes(label_x, label_y, label = label, angle = angle, hjust = hjust), lines,
-              size = 2, colour = unname(SYSTEM_COLOURS[lines$system])) +
+    geom_label(aes(label_x, label_y, label = label, angle = angle, hjust = hjust), lines,
+               size = 2, colour = unname(SYSTEM_COLOURS[lines$system]), fill = "white",
+               linewidth = 0, label.padding = unit(0.08, "lines")) +
     coord_equal(xlim = c(-0.02, 1.02), ylim = c(-0.02, 1.02), expand = FALSE) +
     labs(x = "Female pool ALT frequency", y = "Male pool ALT frequency",
          title = "Allele frequencies: observed and expected",
          caption = paste0(format(segregation$frequencies$n_sites, big.mark = ","),
-                          " biallelic SNPs. Shaded: male- (blue) and female-specific ",
+                          " biallelic SNPs. Boxes: male- (blue) and female-specific ",
                           "(orange) SNP bands."))
 }
 
@@ -500,10 +506,12 @@ segregation_depth_figure = function(segregation) {
   points$label_x[normal] = 1.2
   points$label_y[normal] = 0.88
   segregation_base(depth, "Windows") +
+    geom_point(aes(x, y), points, size = 3.8, colour = "white") +
     geom_point(aes(x, y, colour = system), points, size = 2.5, shape = 21, fill = "white",
                stroke = 1) +
-    geom_text(aes(label_x, label_y, label = label, hjust = hjust), points, size = 2,
-              colour = unname(SYSTEM_COLOURS[points$system])) +
+    geom_label(aes(label_x, label_y, label = label, hjust = hjust), points, size = 2,
+               colour = unname(SYSTEM_COLOURS[points$system]), fill = "white",
+               linewidth = 0, label.padding = unit(0.08, "lines")) +
     coord_equal(xlim = c(-0.05, 2.5), ylim = c(-0.05, 2.5), expand = FALSE) +
     labs(x = "Female relative depth", y = "Male relative depth",
          title = "Relative depth: observed and expected",

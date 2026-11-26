@@ -1312,7 +1312,7 @@
       type: "heatmap", x: centres, y: centres, hoverongaps: false, showlegend: false,
       z: histogram.counts.map((row) => row.map((n) => (n > 0 ? Math.log10(n) : null))),
       customdata: histogram.counts,
-      colorscale: [[0, "#e4e4e4"], [1, "#101010"]],
+      colorscale: "Viridis",
       colorbar: { title: "log10 count", thickness: 12, len: 0.5, y: 0.2 },
       hovertemplate: "female %{x}<br>male %{y}<br>count %{customdata}<extra></extra>",
     };
@@ -1341,6 +1341,16 @@
     });
   }
 
+  // White under the theory, so that it stands out from the dark cells; hidden with its system.
+  function halo(traces) {
+    return traces.map((trace) => ({
+      ...trace, showlegend: false, hoverinfo: "skip", hovertemplate: undefined,
+      ...(trace.mode === "lines"
+        ? { line: { color: "#fff", width: 5 } }
+        : { marker: { color: "#fff", size: trace.marker.size + 6 } }),
+    }));
+  }
+
   function squareAxes(xTitle, yTitle, range) {
     const axis = (title) => ({ title, range, constrain: "domain", zeroline: false, showgrid: false });
     return { xaxis: axis(xTitle), yaxis: { ...axis(yTitle), scaleanchor: "x" } };
@@ -1357,19 +1367,20 @@
       mode: "markers", x: [dot.x], y: [dot.y], showlegend: false,
       marker: { color: SYSTEM_COLORS[dot.system], size: 10 },
     }));
-    segregationChart("segregation-freq-plot", segregation.frequencies, [...lines, ...dots], {
+    const theory = [...halo(lines), ...lines, ...halo(dots), ...dots];
+    const box = (b, color, width) => ({
+      type: "rect", x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1, line: { color, width },
+    });
+    segregationChart("segregation-freq-plot", segregation.frequencies, theory, {
       title: { text: "Allele frequencies: observed and expected", font: { size: 13 } },
       ...squareAxes("Female pool ALT frequency", "Male pool ALT frequency", [-0.02, 1.02]),
-      shapes: segregation.bands.map((b) => ({
-        type: "rect", x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1, line: { width: 0 },
-        fillcolor: COLORS[b.pool], opacity: 0.12,
-      })),
+      shapes: segregation.bands.flatMap((b) => [box(b, "#fff", 4), box(b, COLORS[b.pool], 1.5)]),
     });
     const points = theoryTraces(segregation.depth_points, (point) => ({
       mode: "markers", x: [point.x], y: [point.y],
       marker: { color: "#fff", size: 11, line: { color: SYSTEM_COLORS[point.system], width: 2.5 } },
     }));
-    segregationChart("segregation-depth-plot", segregation.depth, points, {
+    segregationChart("segregation-depth-plot", segregation.depth, [...halo(points), ...points], {
       title: { text: "Relative depth: observed and expected", font: { size: 13 } },
       ...squareAxes("Female relative depth", "Male relative depth", [-0.05, 2.5]),
       annotations: segregation.depth_points.map((p) => {
@@ -1378,7 +1389,7 @@
         return {
           x: normal ? 1.2 : p.x, y: normal ? 0.88 : p.y, text: p.label, showarrow: false,
           yshift: normal ? 0 : 14, xanchor: p.x >= 2 ? "center" : "left",
-          font: { size: 11, color: SYSTEM_COLORS[p.system] },
+          font: { size: 11, color: SYSTEM_COLORS[p.system] }, bgcolor: "#fff",
         };
       }),
     });
@@ -1388,7 +1399,7 @@
       "Frequencies: " + number.format(segregation.frequencies.n_sites) + " biallelic SNPs with " +
       "depth of at least " + data.summary.min_depth + " in both pools. Lines give the expected " +
       "ALT frequencies of each case as f goes from 0 to 1, dots the fixed differences (f = 1), " +
-      "shaded boxes the male- (blue) and female-specific (orange) SNP bands. Depth: " +
+      "boxes the male- (blue) and female-specific (orange) SNP bands. Depth: " +
       number.format(segregation.depth.n_windows) + " windows (" +
       number.format(segregation.depth.n_outside) + " beyond the axes); the expected points " +
       "assume a reference of the homogametic sex.";
