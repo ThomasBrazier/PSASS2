@@ -107,6 +107,32 @@ def build_parser() -> argparse.ArgumentParser:
         "of the dashboard's Summary sheet; sites with fewer reads in a pool are skipped "
         "(default: %(default)s)",
     )
+
+    s = p.add_argument_group(
+        "pool-model SFS", "maximum-likelihood spectrum of each pool whose size is given"
+    )
+    s.add_argument("--pool-size-female", type=int, help="number of diploid individuals")
+    s.add_argument("--pool-size-male", type=int, help="number of diploid individuals")
+    s.add_argument(
+        "--min-alternate-count",
+        type=int,
+        default=D.min_alternate_count,
+        help="value given to FreeBayes: reads an allele needs to be detected "
+        "(default: %(default)s)",
+    )
+    s.add_argument(
+        "--min-alternate-fraction",
+        type=float,
+        default=D.min_alternate_fraction,
+        help="value given to FreeBayes: fraction of reads an allele needs to be detected "
+        "(default: %(default)s)",
+    )
+    s.add_argument(
+        "--sequencing-error",
+        type=float,
+        default=D.sequencing_error,
+        help="probability that a read shows the other allele (default: %(default)s)",
+    )
     return p
 
 
@@ -126,6 +152,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             min_map_quality=args.min_map_quality,
             figure_contigs=args.figure_contigs,
             sfs_samples=args.sfs_samples,
+            pool_size_female=args.pool_size_female,
+            pool_size_male=args.pool_size_male,
+            min_alternate_count=args.min_alternate_count,
+            min_alternate_fraction=args.min_alternate_fraction,
+            sequencing_error=args.sequencing_error,
         )
         out = run_analysis(
             args.vcf,
@@ -145,7 +176,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except InputError as exc:
         print(f"pypsass: error: {exc}", file=sys.stderr)
         return 1
-    for path in (out.windows, out.snps, out.fst_sites, out.qc, out.summary, out.figures, out.dashboard):
+    for path in (out.windows, out.snps, out.fst_sites, out.qc, out.summary, out.sfs, out.figures, out.dashboard):
         if path is not None:
             print(f"pypsass: wrote {path}", file=sys.stderr)
     if out.dashboard is not None and args.view is not None:

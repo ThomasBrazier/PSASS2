@@ -426,6 +426,23 @@ sfs_figure = function(summary, key, folded) {
     theme(legend.position = "top", plot.title = element_text(size = 9))
 }
 
+# Folded pool-model spectrum, for the pools whose size was given.
+pool_sfs_figure = function(summary) {
+  spectra = do.call(rbind, lapply(c("female", "male"), function(pool) {
+    share = summary$pools[[pool]]$sfs_pool
+    if (is.null(share)) return(NULL)
+    data.frame(pool = pool, bin = seq_along(share), share = share)
+  }))
+  ggplot(spectra, aes(bin, share, fill = pool)) +
+    geom_col(position = position_dodge(width = 0.8, preserve = "single"), width = 0.75) +
+    scale_fill_manual(values = c(female = FEMALE[["dark"]], male = MALE[["dark"]]), name = NULL) +
+    scale_x_continuous(breaks = scales::breaks_pretty(10)) +
+    labs(x = "Minor allele copies in the pool", y = "Proportion of polymorphic sites",
+         title = "Folded site frequency spectrum (pool model)") +
+    theme_pypsass() +
+    theme(legend.position = "top", plot.title = element_text(size = 9))
+}
+
 # --- selection of the per-contig figures ---
 
 top_contigs = function(windows, layout, n) {
@@ -479,6 +496,9 @@ main = function(args) {
     if (!is.null(summary$pools$female$sfs_unfolded)) {
       save_figure(sfs_figure(summary, "sfs", TRUE), file.path(figure_dir, "sfs_folded"), 90)
       save_figure(sfs_figure(summary, "sfs_unfolded", FALSE), file.path(figure_dir, "sfs_unfolded"), 90)
+    }
+    if (!is.null(summary$pools$female$sfs_pool) || !is.null(summary$pools$male$sfs_pool)) {
+      save_figure(pool_sfs_figure(summary), file.path(figure_dir, "sfs_pool"), 90)
     }
   }
 

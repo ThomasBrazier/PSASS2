@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -200,6 +201,14 @@ def test_figures_end_to_end(bams, pool_vcf, tmp_path):
                  "contigs/chr1", "contigs/chr2"):
         assert_figure(out.figures / name)
     assert not (tmp_path / "o" / "windows.png").exists()
+
+
+@needs_r
+def test_pool_sfs_figure(bams, pool_vcf, tmp_path):
+    params = replace(SMALL, min_depth=2, pool_size_male=3)  # the female pool has no size
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", params)
+    assert out.figures is not None
+    assert_figure(out.figures / "sfs_pool")
 
 
 @needs_r

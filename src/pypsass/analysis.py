@@ -6,10 +6,11 @@ import json
 import logging
 import math
 import multiprocessing
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Executor, ProcessPoolExecutor, as_completed
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -28,6 +29,7 @@ from .bam import (
 from .counts import INDEL, MULTIALLELIC_SNP, OTHER, ContigCounts, InputError, RecordKinds
 from .figures import IgvInfo, check_r, render_dashboard, render_figures
 from .mask import BedMask
+from .poolsfs import detected, fold, pool_sfs
 from .progress import Progress
 from .vcf import read_vcf_counts, vcf_contigs
 from .view import DASHBOARD_NAME, FILES_NAME, write_dashboard_files
@@ -52,6 +54,11 @@ class Params:
     min_map_quality: int = 0
     figure_contigs: int = 20
     sfs_samples: int = 30
+    pool_size_female: int | None = None  # diploid individuals
+    pool_size_male: int | None = None
+    min_alternate_count: int = 2  # FreeBayes defaults
+    min_alternate_fraction: float = 0.05
+    sequencing_error: float = 0.001
 
     def __post_init__(self) -> None:
         if self.min_depth < 2:
@@ -74,6 +81,16 @@ class Params:
             raise InputError("--min-map-quality must not be negative")
         if self.sfs_samples < 2:
             raise InputError("--sfs-samples must be at least 2")
+        for pool in ("female", "male"):
+            size = getattr(self, f"pool_size_{pool}")
+            if size is not None and size < 1:
+                raise InputError(f"--pool-size-{pool} must be at least 1")
+        if self.min_alternate_count < 1:
+            raise InputError("--min-alternate-count must be at least 1")
+        if not 0 <= self.min_alternate_fraction < 0.5:
+            raise InputError("--min-alternate-fraction must be at least 0 and below 0.5")
+        if not 0 < self.sequencing_error < 0.5:
+            raise InputError("--sequencing-error must be above 0 and below 0.5")
         if self.figure_contigs < 0:
             raise InputError("--figure-contigs must not be negative")
 
@@ -516,6 +533,7 @@ class Outputs:
     qc: Path
     summary: Path
     dashboard_files: Path | None = None  # the BAM and VCF files, for pypsass-view
+    sfs: Path | None = None  # the pool-model SFS, only with a pool size
 
 
 def _names(names: Iterable[str]) -> str:
@@ -767,6 +785,9 @@ class GenomeSums:
     usfs_male: np.ndarray
     sfs_skipped_female: int  # biallelic sites below the SFS sample size, per pool
     sfs_skipped_male: int
+    # biallelic sites by (ALT reads, depth), for the pool-model SFS
+    pool_counts_female: Counter = field(default_factory=Counter)
+    pool_counts_male: Counter = field(default_factory=Counter)
 
     def __add__(self, other: GenomeSums) -> GenomeSums:
         return GenomeSums(
@@ -785,6 +806,8 @@ class GenomeSums:
             self.usfs_male + other.usfs_male,
             self.sfs_skipped_female + other.sfs_skipped_female,
             self.sfs_skipped_male + other.sfs_skipped_male,
+            self.pool_counts_female + other.pool_counts_female,
+            self.pool_counts_male + other.pool_counts_male,
         )
 
 
@@ -820,7 +843,45 @@ def genome_sums(
         unfolded, folded = _sfs_both(table[eligible, 1], depth[eligible], p.sfs_samples)  # ALT
         setattr(sums, f"usfs_{pool}", unfolded)
         setattr(sums, f"sfs_{pool}", folded)
+        if getattr(p, f"pool_size_{pool}") is None:
+            continue
+        alt = table[biallelic, 1]
+        d = depth[biallelic]
+        kept = (d >= p.min_depth) & detected(
+            alt, d, p.min_alternate_count, p.min_alternate_fraction
+        )
+        pairs = zip(alt[kept].tolist(), d[kept].tolist(), strict=True)
+        setattr(sums, f"pool_counts_{pool}", Counter(pairs))
     return sums
+
+
+def _pool_model_summary(genome: GenomeSums, pool: str, params: Params) -> dict[str, Any]:
+    """The pool-model SFS of one pool, empty without its pool size."""
+    size = getattr(params, f"pool_size_{pool}")
+    if size is None:
+        return {}
+    counts = getattr(genome, f"pool_counts_{pool}")
+    pairs = np.array(sorted(counts), dtype=np.int64).reshape(-1, 2)
+    sites = np.array([counts[tuple(pair)] for pair in pairs.tolist()], dtype=float)
+    n = 2 * size
+    log.info("estimating the %s pool-model SFS (%d chromosomes)", pool, n)
+    if len(sites) and n > np.average(pairs[:, 1], weights=sites):
+        log.warning(
+            "%s pool: more chromosomes (%d) than mean read depth, rare classes of the "
+            "pool-model SFS are poorly determined",
+            pool,
+            n,
+        )
+    unfolded = pool_sfs(
+        pairs[:, 0], pairs[:, 1], sites, n,
+        params.min_alternate_count, params.min_alternate_fraction, params.sequencing_error,
+    )  # fmt: skip
+    return {
+        "pool_size": size,
+        "sfs_pool": fold(unfolded).tolist(),
+        "sfs_pool_unfolded": unfolded.tolist(),
+        "sfs_pool_sites": int(sites.sum()),
+    }
 
 
 @dataclass(frozen=True)
@@ -1056,6 +1117,21 @@ def _round_or_none(x: float) -> float | None:
     return None if x is None or not np.isfinite(x) else float(x)
 
 
+def pool_sfs_table(summary: dict[str, Any]) -> pd.DataFrame:
+    """The pool-model spectra of ``summary``, one row per pool, spectrum and number of copies."""
+    rows = []
+    for pool, data in summary["pools"].items():
+        if "sfs_pool" not in data:
+            continue
+        n = 2 * data["pool_size"]
+        for spectrum, key in (("folded", "sfs_pool"), ("unfolded", "sfs_pool_unfolded")):
+            for copies, proportion in enumerate(data[key], start=1):
+                rows.append((pool, spectrum, copies, n, copies / n, proportion,
+                             data["sfs_pool_sites"]))  # fmt: skip
+    columns = ["pool", "spectrum", "copies", "chromosomes", "frequency", "proportion", "n_sites"]
+    return pd.DataFrame(rows, columns=columns)
+
+
 def build_summary(
     reads: dict[str, ReadCounts],
     depth_rows: pd.DataFrame,
@@ -1084,6 +1160,7 @@ def build_summary(
             "sfs_unfolded": (usfs / usfs.sum() if usfs.sum() > 0 else usfs).tolist(),
             "sfs_sites": float(sfs.sum()),
             "sfs_skipped": getattr(genome, f"sfs_skipped_{pool}"),
+            **_pool_model_summary(genome, pool, params),
         }
     return {
         "pools": pools,
@@ -1099,6 +1176,9 @@ def build_summary(
         },
         "min_depth": params.min_depth,
         "sfs_samples": params.sfs_samples,
+        "min_alternate_count": params.min_alternate_count,
+        "min_alternate_fraction": params.min_alternate_fraction,
+        "sequencing_error": params.sequencing_error,
     }
 
 
@@ -1169,6 +1249,10 @@ def run_analysis(
 
     output_dir.mkdir(parents=True, exist_ok=True)
     out = _output_paths(output_dir, plot)
+    sfs = pool_sfs_table(summary)
+    if not sfs.empty:
+        out = replace(out, sfs=output_dir / "sfs.tsv")
+        _write_tsv(sfs, out.sfs)
     _write_tsv(windows, out.windows)
     _write_tsv(snps, out.snps)
     _write_tsv(fst_sites, out.fst_sites)

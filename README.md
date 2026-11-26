@@ -73,6 +73,9 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 | `--min-map-quality` | 0 | minimum mapping quality of the reads used for depth and MAPQ |
 | `--figure-contigs` | 20 | number of contigs with their own figure (0 for none) |
 | `--sfs-samples` | 30 | reads each site is projected to for the site frequency spectra (sites with fewer reads in a pool are skipped) |
+| `--pool-size-female`, `--pool-size-male` | none | diploid individuals in the pool; gives its [pool-model SFS](#pool-model-sfs) |
+| `--min-alternate-count`, `--min-alternate-fraction` | 2, 0.05 | FreeBayes thresholds used to call the VCF (FreeBayes defaults); used by the pool-model SFS only, they do not filter sites elsewhere |
+| `--sequencing-error` | 0.001 | probability that a read shows the other allele, for the pool-model SFS |
 | `--no-plot` | | skip the figures and dashboard (no R needed) |
 | `-t`, `--threads` | 1 | processes analysing chunks of the contigs in parallel (see below) |
 | `--no-progress` | | do not show the progress of the analysis |
@@ -110,6 +113,10 @@ log), a line is logged every 5% instead.
   `--sfs-samples` reads (default 30) by hypergeometric sampling, and sites with fewer reads in a pool are
   skipped (counted in `sfs_skipped`). `sfs` is folded (minor allele) because the VCF has no ancestral allele; `sfs_unfolded` counts the
   ALT allele (bins 0..`--sfs-samples`), so it is not a derived-allele spectrum.
+- `sfs.tsv`: the [pool-model SFS](#pool-model-sfs), only with a pool size: `pool spectrum copies
+  chromosomes frequency proportion n_sites`. `spectrum` is `folded` (`copies` of the minor allele) or
+  `unfolded` (of the ALT allele), `frequency` is `copies / chromosomes`, and `n_sites` is the number
+  of sites used for the pool.
 - `pool_specific_snps.tsv`: `contig pos n_alleles pool allele mapq_female mapq_male`.
 - `fst_sites.tsv`: `contig pos n_alleles fst mapq_female mapq_male` for sites with Fst ≥ `--min-fst`.
 
@@ -143,6 +150,7 @@ Each figure is a JPEG (180 mm wide, 300 dpi) with an RDS file of the same name, 
 | `diversity` | π and mean heterozygosity of each pool along the genome |
 | `circos` | the same tracks as `manhattan` (the difference as one track coloured by sign) in a circular plot made with [sgtr](https://github.com/SexGenomicsToolkit/sgtr) (not with `--region`) |
 | `sfs_folded`, `sfs_unfolded` | the folded (minor allele) and unfolded (ALT allele) site frequency spectra of the two pools, from `summary.json`; each is its own figure |
+| `sfs_pool` | the folded [pool-model SFS](#pool-model-sfs), only with a pool size |
 | `contigs/<contig>` | the `manhattan` panels along one contig, for the `--figure-contigs` contigs with the highest window count of pool-specific SNPs (`female_snps + male_snps`) |
 
 For display, Fst is clipped to 0-1 and the log2 depth ratio to ±3. Windows without a value, such as
@@ -312,6 +320,33 @@ those of its own pool only.
   `n_sites_used` (the window's SNPs), and `ratio_male_female_snps` is `male_snps / female_snps`
   (each `NA` when its denominator is 0). `diff_female_male_snps` is `female_snps - male_snps`: 0 means no
   difference, a negative value a male bias and a positive value a female bias.
+
+### Pool-model SFS
+
+`sfs` and `sfs_unfolded` describe reads, not chromosomes, and lack rare alleles that were not
+sampled or not called. With `--pool-size-female` / `--pool-size-male`, `summary.json` also gives
+`sfs_pool` (minor allele on 1..N copies) and `sfs_pool_unfolded` (ALT allele on 1..2N-1 copies) for
+a pool of N diploid individuals: the shares of the pool's polymorphic sites, estimated by maximum
+likelihood.
+
+- **Sampling.** An allele on `j` of the `2N` chromosomes appears in each read with probability
+  `(j/2N)(1 - e) + (1 - j/2N)e`, with `e` the `--sequencing-error`.
+- **Detection.** Only biallelic SNPs with depth `d >= --min-depth` and at least
+  `max(--min-alternate-count, ceil(--min-alternate-fraction * d))` reads of **each** allele in that
+  pool are used. The likelihood is conditioned on this, which corrects for the missed sites.
+  Give the thresholds of your VCF (see its `##commandline`), or stricter ones.
+- **Limits.** The correction relies on the model: all individuals contribute equally, and
+  monomorphic sites called variant because of errors are not modelled. When `2N` exceeds the read
+  depth, neighbouring classes cannot be told apart, and the 1 and 2 copy classes in particular are
+  unreliable: sum classes into wider bins before interpreting them. The EM stops after at most
+  10,000 iterations.
+- **Check the threshold.** Errors seen in 2 reads that pass the threshold are counted as rare
+  alleles, then inflated by the correction for missed sites. Run with `--min-alternate-count` 2, 3
+  and 4 (no new variant calling is needed): trust the rare classes only
+  where the results agree.
+
+The pool sampling model follows Futschik & Schlötterer (2010, *Genetics* 186: 207). It is not their
+estimator of diversity, nor the error-robust tests of Achaz (2008, *Genetics* 179: 1409).
 
 ### Sex-linkage score
 

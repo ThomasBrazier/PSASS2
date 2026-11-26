@@ -75,4 +75,4 @@ body.summary-tab .genome-only { display: none !important; }
 #summary th[scope="row"], #summary thead th:first-child { text-align: left; font-weight: 400; }
 #summary thead th { font-weight: 600; }
 #genome-fst { font-size: 15px; margin: 10px 0; }
-#sfs-plot { max-width: 760px; }
+#sfs-plot, #sfs-pool-plot { max-width: 760px; }

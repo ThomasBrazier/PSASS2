@@ -1237,3 +1237,20 @@ def test_summary(bams, pool_vcf, tmp_path):
 def test_sfs_samples_validation():
     with pytest.raises(InputError, match="--sfs-samples"):
         Params(sfs_samples=1)
+
+
+def test_summary_pool_model(bams, pool_vcf, tmp_path):
+    params = Params(min_depth=2, window_size=50, output_resolution=50, pool_size_female=3)
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", params, plot=False)
+    pools = json.loads(out.summary.read_text())["pools"]
+    assert len(pools["female"]["sfs_pool"]) == 3
+    assert len(pools["female"]["sfs_pool_unfolded"]) == 5
+    assert "sfs_pool" not in pools["male"]
+    assert out.sfs is not None
+    table = pd.read_csv(out.sfs, sep="\t")
+    assert set(table["pool"]) == {"female"} and set(table["chromosomes"]) == {6}
+    unfolded = table[table["spectrum"] == "unfolded"]
+    assert unfolded["copies"].tolist() == [1, 2, 3, 4, 5]
+    assert unfolded["proportion"].to_numpy() == pytest.approx(
+        pools["female"]["sfs_pool_unfolded"], abs=1e-5
+    )

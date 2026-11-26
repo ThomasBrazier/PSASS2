@@ -1268,6 +1268,35 @@
       );
     }
     root.appendChild(note);
+    const sized = [["female", f], ["male", m]].filter(([, p]) => p.sfs_pool);
+    if (sized.length) {
+      const chart = document.createElement("div");
+      chart.id = "sfs-pool-plot";
+      root.appendChild(chart);
+      Plotly.newPlot(
+        chart,
+        sized.map(([pool, p]) => ({
+          type: "bar", name: pool, x: p.sfs_pool.map((_, i) => i + 1), y: p.sfs_pool,
+          marker: { color: COLORS[pool] },
+        })),
+        {
+          barmode: "group", height: 320, margin: { l: 60, r: 20, t: 30, b: 50 },
+          title: { text: "Folded site frequency spectrum (pool model)", font: { size: 13 } },
+          xaxis: { title: "Minor allele copies in the pool" },
+          yaxis: { title: "Proportion of polymorphic sites", rangemode: "tozero" },
+          showlegend: true, legend: { orientation: "h", y: 1.12 },
+        },
+        { displaylogo: false, responsive: true }
+      );
+      const model = document.createElement("p");
+      model.className = "note";
+      model.textContent =
+        "Maximum-likelihood estimate accounting for the pool size, read depth, sequencing error (" +
+        s.sequencing_error + ") and the detection thresholds (at least " + s.min_alternate_count +
+        " reads and a fraction of " + s.min_alternate_fraction + " of each allele). With more " +
+        "chromosomes than reads, the rarest classes are unreliable.";
+      root.appendChild(model);
+    }
   }
 
   function setupTabs() {
@@ -1280,7 +1309,7 @@
       tabs.forEach((t) => element("tab-" + t).setAttribute("aria-selected", String(t === name)));
       // a chart drawn while hidden has no size
       const charts = name === "summary"
-        ? ["sfs-plot", "sfs-unfolded-plot"].map((id) => document.getElementById(id)).filter(Boolean)
+        ? ["sfs-plot", "sfs-unfolded-plot", "sfs-pool-plot"].map((id) => document.getElementById(id)).filter(Boolean)
         : [plot];
       charts.forEach((c) => Plotly.Plots.resize(c));
     }
