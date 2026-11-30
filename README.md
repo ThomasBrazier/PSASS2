@@ -54,7 +54,7 @@ without `##contig` lines is checked on its sites instead.
 
 Inputs: a VCF with an `AD` field containing both pool samples (found by name, `--female-sample` and
 `--male-sample`, whatever the order of the VCF's sample columns), and one coordinate-sorted, indexed BAM
-per pool (same reference as the VCF). Only SNPs are used: a record with any other allele (indel, MNP, `*`, symbolic) is dropped entirely, even if it also has SNP alleles. By default multiallelic sites are analysed allele by
+per pool (same reference as the VCF). All statistics use SNPs only, except the [pool-specific indels](#pool-specific-indels): a record with any other allele (indel, MNP, `*`, symbolic) is not a SNP, even if it also has SNP alleles. By default multiallelic sites are analysed allele by
 allele (REF and every comma-separated ALT keep their own `AD` count); with `--biallelic-snps` only sites
 whose ALT field holds exactly one allele are kept (judged on the VCF, not on which alleles have reads).
 
@@ -70,12 +70,20 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 | `--freq-het`, `--range-het` | 0.5, 0.15 | frequency (± range) of an allele in the pool that carries it heterozygously; `--range-het MIN,MAX` gives the frequency interval itself and `--freq-het` is then unused |
 | `--freq-hom`, `--range-hom` | 1, 0.05 | frequency (± range) of that allele in the other pool; `--range-hom MIN,MAX` works the same way |
 | `--min-fst` | 0.1 | minimum per-site Fst written to `fst_sites.tsv` |
-| `--min-map-quality` | 0 | minimum mapping quality of the reads used for depth and MAPQ |
+| `--min-map-quality` | 20 | minimum mapping quality of the reads counted in depth; MAPQ, multimapping and callable-base columns use all reads |
 | `--figure-contigs` | 20 | number of contigs with their own figure (0 for none) |
 | `--sfs-samples` | 30 | reads each site is projected to for the site frequency spectra (sites with fewer reads in a pool are skipped) |
-| `--pool-size-female`, `--pool-size-male` | none | diploid individuals in the pool; gives its [pool-model SFS](#pool-model-sfs) |
+| `--pool-size-female`, `--pool-size-male` | none | diploid individuals in the pool; gives its [pool-model SFS](#pool-model-sfs), and is used by the [sex-linkage model](#sex-linkage-model) |
 | `--min-alternate-count`, `--min-alternate-fraction` | 2, 0.05 | FreeBayes thresholds used to call the VCF (FreeBayes defaults); used by the pool-model SFS only, they do not filter sites elsewhere |
-| `--sequencing-error` | 0.001 | probability that a read shows the other allele, for the pool-model SFS |
+| `--sequencing-error` | 0.001 | probability that a read shows the other allele, for the pool-model SFS and the sex-linkage model |
+| `--sex-model` | `auto` | [sex-linkage model](#sex-linkage-model): `auto` fits no sex chromosome, XY, ZW and both and selects by BIC; `xy`, `zw`, `both`; `off` |
+| `--sex-likelihood` | `auto` | `exact` sums over the chromosomes of each pool, `betabinomial` approximates it; `auto` is exact up to 200 individuals per pool |
+| `--overdispersion` | `estimate` | over-dispersion of the read counts beyond pool sampling |
+| `--estimate-error` | | fit the sequencing error, starting from `--sequencing-error` (experimental: biased upwards in simulations, 0.023 for a true 0.001) |
+| `--min-minor-reads` | 2 | reads of the minor allele over both pools for a site to enter the model |
+| `--min-model-sites` | 5 | sites a window needs for a frequency posterior |
+| `--posterior-threshold` | 0.5 | posterior above which a window is called in `sex_call` |
+| `--bootstrap` | 0 | parametric bootstrap replicates under the no-sex-chromosome model |
 | `--no-plot` | | skip the figures and dashboard (no R needed) |
 | `-t`, `--threads` | 1 | processes analysing chunks of the contigs in parallel (see below) |
 | `--no-progress` | | do not show the progress of the analysis |
@@ -90,16 +98,15 @@ log), a line is logged every 5% instead.
 ## Outputs (in the output directory)
 
 - `windows.tsv`: one row per sliding window: `contig start end pos n_sites_used n_sites_dropped n_callable_sites fst pc1_female pc1_male pc1_var avg_het_female
-  avg_het_male pi_female pi_male female_snps male_snps prop_female_snps prop_male_snps ratio_male_female_snps diff_female_male_snps depth_female depth_male avg_mapq_female avg_mapq_male prop_multiallelic_sites n_indels prop_indels prop_multimap_female prop_multimap_male rel_depth_female rel_depth_male depth_ratio depth_ratio_log2 sex_linkage_score`. `pos` is the window
+  avg_het_male female_snps male_snps prop_female_snps prop_male_snps ratio_male_female_snps diff_female_male_snps n_indels_used female_indels male_indels prop_female_indels prop_male_indels ratio_male_female_indels diff_female_male_indels depth_female depth_male avg_mapq_female avg_mapq_male prop_multiallelic_sites n_indels prop_indels prop_multimap_female prop_multimap_male rel_depth_female rel_depth_male depth_ratio depth_ratio_log2 sex_linkage_score`, plus `n_callable_both` (bases callable in both pools) and,
+  unless `--sex-model off`, the columns of the [sex-linkage model](#sex-linkage-model). `pos` is the window
   centre. `n_sites_used`, `n_sites_dropped` and `n_callable_sites` count the window's sites (see
   [Site counts](#site-counts)).
   `pc1_female`, `pc1_male` and `pc1_var` are the loadings of each pool on the first axis of a PCA of the
   window's SNPs, and the share of variance on that axis (see [Window PCA](#window-pca-pc1_female-pc1_male-and-pc1_var);
   `NA` below 2 used sites or without variance). `avg_het_female` / `avg_het_male` are each pool's summed unbiased heterozygosity
   `(1 - Σp²)·n/(n-1)` over the window's used sites (the same sites for both pools), per
-  callable base (`NA` without callable bases). `pi_female` / `pi_male`
-  are each pool's nucleotide diversity per callable base (see Method; `NA` without callable
-  bases). Relative depth is the window depth divided by the pool's median window depth;
+  callable base (`NA` without callable bases). Relative depth is the window depth divided by the pool's median window depth;
   `depth_ratio` is `rel_depth_female / rel_depth_male` on its natural scale (1: equal depth) and
   `depth_ratio_log2` its log2 (both `NA` when undefined). The figures and the dashboard show
   `depth_ratio` (0 to 3, coloured by the pool with the higher depth).
@@ -117,7 +124,11 @@ log), a line is logged every 5% instead.
   chromosomes frequency proportion n_sites`. `spectrum` is `folded` (`copies` of the minor allele) or
   `unfolded` (of the ALT allele), `frequency` is `copies / chromosomes`, and `n_sites` is the number
   of sites used for the pool.
+- `sex_model_sites.tsv`: one row per site of the [sex-linkage model](#sex-linkage-model), unless
+  `--sex-model off`.
 - `pool_specific_snps.tsv`: `contig pos n_alleles pool allele mapq_female mapq_male`.
+- `pool_specific_indels.tsv`: `contig pos n_alleles pool ref allele mapq_female mapq_male` of the
+  [pool-specific indels](#pool-specific-indels); the MAPQ is that of the record's position.
 - `fst_sites.tsv`: `contig pos n_alleles fst mapq_female mapq_male` for sites with Fst ≥ `--min-fst`.
 
 `n_alleles` is the number of alleles of the site in the VCF (REF + ALTs; 2 for a biallelic SNP).
@@ -142,17 +153,20 @@ probably not marked. Read counts ignore `--mask`. Mean depth is over the analyse
 
 ## Figures
 
-Each figure is a JPEG (180 mm wide, 300 dpi) with an RDS file of the same name, to change it later.
+Each figure is a JPEG (180 mm wide, 240 mm for `circos`, 300 dpi) with an RDS file of the same name,
+to change it later.
 
 | File in `figure/` | Content |
 |---|---|
-| `manhattan` | male SNPs, female SNPs, their difference (female - male, coloured by sign), Fst and log2 depth ratio along the genome |
-| `diversity` | π and mean heterozygosity of each pool along the genome |
-| `circos` | the same tracks as `manhattan` (the difference as one track coloured by sign) in a circular plot made with [sgtr](https://github.com/SexGenomicsToolkit/sgtr) (not with `--region`) |
+| `manhattan` | male SNPs, female SNPs, their difference (female - male, coloured by sign), the same three for the pool-specific indels, Fst and depth ratio along the genome |
+| `diversity` | mean heterozygosity of each pool along the genome |
+| `circos` | the same tracks as `manhattan` (each difference as one track coloured by sign) in a circular plot made with [sgtr](https://github.com/SexGenomicsToolkit/sgtr) (not with `--region`) |
 | `sfs_folded`, `sfs_unfolded` | the folded (minor allele) and unfolded (ALT allele) site frequency spectra of the two pools, from `summary.json`; each is its own figure |
 | `segregation_frequencies` | heatmap of the female vs male ALT frequency of the biallelic SNPs, with the [expected position of each segregation case](#observed-and-expected-segregation) |
 | `segregation_depth` | heatmap of the female vs male relative depth of the windows, with the expected depth classes |
 | `sfs_pool` | the folded [pool-model SFS](#pool-model-sfs), only with a pool size |
+| `sex_posteriors` | XY and ZW posteriors of the frequency, depth and integrated [sex-linkage models](#sex-linkage-model) along the genome |
+| `sex_divergence` | divergence between the gametologs (`dxy`, `dzw`) along the genome |
 | `contigs/<contig>` | the `manhattan` panels along one contig, for the `--figure-contigs` contigs with the highest window count of pool-specific SNPs (`female_snps + male_snps`) |
 
 For display, Fst is clipped to 0-1 and the log2 depth ratio to ±3. Windows without a value, such as
@@ -168,7 +182,7 @@ largest, are pooled into one `Other` sector, and a contig named `NA` is labelled
 library(ggplot2); library(patchwork)
 p = readRDS("figure/manhattan.rds")
 p = p & theme(text = element_text(size = 10))  # `&` changes all panels, p[[3]] selects one
-ggsave("manhattan.jpeg", p, width = 180, height = 200, units = "mm", dpi = 300)
+ggsave("manhattan.jpeg", p, width = 180, height = 300, units = "mm", dpi = 300)
 ```
 
 sgtr draws with base graphics and returns no plot object, so `circos.rds` holds the `data`, the
@@ -177,7 +191,7 @@ sgtr draws with base graphics and returns no plot object, so `circos.rds` holds 
 ```r
 fig = readRDS("figure/circos.rds")
 fig$tracks[[1]]$metrics[[1]]$colors = "darkgreen"
-fig$draw(fig$tracks, "circos.jpeg", size_mm = 180, res = 300)  # needs sgtr; writes a JPEG
+fig$draw(fig$tracks, "circos.jpeg", size_mm = 240, res = 300)  # needs sgtr; writes a JPEG
 ```
 
 ## Dashboard
@@ -192,9 +206,17 @@ needs a running R server.
   Start and End set an exact region (1-based, both included).
 - **Many contigs:** above 200 selected contigs, they are no longer shaded alternately, to keep the page
   responsive.
-- **Metrics:** tick the columns of `windows.tsv`, `pool_specific_snps.tsv` and `fst_sites.tsv` to show,
-  with one panel each. Missing values are gaps. Hover a metric for a short description of how it is
+- **Metrics:** tick the columns of `windows.tsv`, `pool_specific_snps.tsv`, `pool_specific_indels.tsv`
+  and `fst_sites.tsv` to show,
+  with one panel each. The columns of `windows.tsv` are grouped by approach: **Core signals** (Fst,
+  pool-specific SNPs and indels, depth ratio, sex-linkage score), **Model decision** (the three posterior
+  tracks), **Data** (PCA, site and callable-base counts, depth, mapping quality and other values behind
+  the core signals) and **Model details** (intermediate values of the sex-linkage models). Each group can
+  be folded, and the panels follow the order of the list. Missing values are gaps. Hover a metric for a short description of how it is
   calculated.
+- **Sex-linkage tracks:** `posterior_frequency`, `posterior_depth` and `posterior_integrated` are shown by
+  default, each with the XY (blue) and ZW (orange) posteriors of the [sex-linkage model](#sex-linkage-model)
+  and a dotted line at `--posterior-threshold`. The **Summary** sheet has a table of the fitted models.
 - **Saved intervals:** *Snapshot* saves the displayed region to a list (with several contigs selected, one segment per contig it covers) (click an
   entry to return to it, ✕ to remove it); *Export BED* downloads the list as a 0-based BED file and *Import BED* adds the intervals of such a file
   to the list (duplicates and contigs absent from the run are skipped). The list
@@ -238,8 +260,9 @@ needs a running R server.
     the VCF, nothing is coloured.
   - igv.js 3.8.10 is included under the MIT license (`src/pypsass/R/igv.LICENSE`).
 
-To keep the page loadable, it holds at most 1,000,000 windows (evenly spaced) and 200,000 rows of each SNP
-table (`fst_sites.tsv`: the highest Fst; `pool_specific_snps.tsv`: evenly spaced). The page and the run's
+To keep the page loadable, it holds at most 1,000,000 windows (evenly spaced) and 200,000 rows of each site
+table (`fst_sites.tsv`: the highest Fst; `pool_specific_snps.tsv` and `pool_specific_indels.tsv`: evenly
+spaced). The page and the run's
 log say when rows are left out. Evenly spaced windows can miss a narrow peak, so in that case check the TSV
 files or use a coarser `--output-resolution`. Values are rounded to 6 significant digits, so use the TSV
 files for exact values.
@@ -272,14 +295,13 @@ only SNP records are read, and invariant bases come from the BAM depth.
   same allele in both. So `n_sites_used + n_sites_dropped` is the number of SNP sites read in the
   window. Records dropped as non-SNPs are not counted (they are logged at the start).
 - **`n_callable_sites`**: the window's unmasked bases with BAM read depth ≥ `--min-depth` in at least
-  one pool. Bases without a VCF site count as invariant.
+  one pool, counting reads of any mapping quality (as the VCF's `AD` does), unlike the depth columns. Bases without a VCF site count as invariant.
 
 `n_callable_sites` is the denominator of per-site averages: `avg_het_*`, `prop_multiallelic_sites` and `prop_indels`
 divide by it, with a numerator summed over the sites (or VCF records) on callable bases. A count of used sites would
 be a wrong denominator, as it ignores the invariant bases: two windows with the same heterozygous
 sites would look the same whatever their coverage. `n_sites_dropped` flags windows where many sites
-were lost, whose statistics rest on fewer sites. `pi_*` also divides by callable bases, but by
-those of its own pool only.
+were lost, whose statistics rest on fewer sites.
 
 - Per-site statistics only use sites with depth ≥ `--min-depth` in both pools.
 - Allele frequencies are `AD` count / total depth of the pool, for every allele of the site.
@@ -288,33 +310,23 @@ those of its own pool only.
   `p1·q2 + p2·q1` at biallelic sites). Window Fst is the ratio of sums
   `1 - ΣHw/ΣHb`, in the spirit of Karlsson et al. (2007). This is an approximation: values can differ
   slightly from the C implementation of PSASS.
-- Nucleotide diversity π of a pool in a window is `Σ (1 - Σp²)·n/(n-1) / L`, where `L` is the number
-  of the window's bases with BAM read depth ≥ `--min-depth` in that pool, and the outer sum runs over
-  VCF SNP sites on those bases with `AD` depth ≥ `--min-depth` in that pool (the other pool's depth
-  does not matter). Callable bases without a site count as invariant, so the VCF must contain all
-  the variable sites: SNPs filtered out upstream, records dropped as non-SNPs, or multiallelic sites dropped by
-  `--biallelic-snps`, lower π. `n` is the read depth, so read sampling is corrected but not the
-  finite number of individuals in the pool.
 - `--mask` removes masked bases from all statistics. Masked VCF sites are dropped from every output
-  table and window statistic. Masked bases are left out of window and contig mean depth and of the π
-  denominator `L`. Windows keep their genomic coordinates, so a partly masked window summarises fewer
+  table and window statistic. Masked bases are left out of window and contig mean depth. Windows keep their genomic coordinates, so a partly masked window summarises fewer
   bases; a fully masked one has `n_sites_used` and `n_callable_sites` 0 and `NA` statistics. Masking is per base: a read
   crossing a mask boundary still counts on its unmasked bases. A site's depth and frequencies come from its
   `AD` counts, whichever reads gave them. QC read counts are not masked.
-- MAPQ comes from the BAM files, since a VCF has no MAPQ per pool. It uses the reads counted for depth,
-  so it excludes reads below `--min-map-quality`, and values above that threshold cannot show how many
-  were removed. A SNP's `mapq_*` is the mean over the pool's reads aligned to that base, whichever
+- MAPQ comes from the BAM files, since a VCF has no MAPQ per pool. It uses all the reads of the depth
+  columns **and** those below `--min-map-quality`, so that it shows what the depth leaves out. A SNP's `mapq_*` is the mean over the pool's reads aligned to that base, whichever
   allele they carry. A window's `avg_mapq_*` is the mean over all read bases on its unmasked bases, so
   it is weighted by coverage. Both are `NA` without reads.
 - `prop_multiallelic_sites` is the number of SNP records of the VCF with more than 2 alleles (REF + ALT),
   on callable bases, divided by `n_callable_sites`; `NA` without callable bases. `n_indels` is the number
   of indel records on callable bases (a record that is not a SNP and has an allele of A/C/G/T/N letters
-  of another length than REF; MNPs, `*`, symbolic alleles and records with more than 3 ALT alleles are
-  neither) and `prop_indels` is `n_indels / n_callable_sites`. Both are measured on the VCF records
+  of another length than REF; MNPs, `*` and symbolic alleles are not) and `prop_indels` is `n_indels / n_callable_sites`. Both are measured on the VCF records
   before any filter (depth, `--min-depth`, `--biallelic-snps`); only `--mask` removes records.
   `prop_multimap_female` / `prop_multimap_male` are the share of the pool's read bases, on the window's
-  unmasked bases, from multimapping reads (`NH` above 1, or MAPQ 0 when there is no `NH` tag). They use the
-  reads counted for depth, so with `--min-map-quality` above 0 the MAPQ 0 reads are gone; `NA` without reads.
+  unmasked bases, from multimapping reads (`NH` above 1, or MAPQ 0 when there is no `NH` tag). Like MAPQ,
+  they ignore `--min-map-quality`; `NA` without reads.
 - An allele is **specific to a pool** when it is at `--freq-het` ± `--range-het` in that pool and at
   `--freq-hom` ± `--range-hom` in the other one (REF and each ALT allele are tested; `allele` in `pool_specific_snps.tsv` is the specific allele itself,
   so a multiallelic site can give a row per allele). Window columns
@@ -322,6 +334,25 @@ those of its own pool only.
   `n_sites_used` (the window's SNPs), and `ratio_male_female_snps` is `male_snps / female_snps`
   (each `NA` when its denominator is 0). `diff_female_male_snps` is `female_snps - male_snps`: 0 means no
   difference, a negative value a male bias and a positive value a female bias.
+
+### Pool-specific indels
+
+Female- and male-specific indels are called with the same rule, options and `--min-depth` as the SNPs,
+on the VCF's indel records (those `n_indels` counts, which include complex records, such as freebayes
+writes, whose length changes). Every allele of a record is tested, REF and any ALT of the same length as
+REF included, so the specific allele is not always a length variant: compare `allele` with `ref` in
+`pool_specific_indels.tsv`. A record counts at most once per pool. Records with more than 8 ALT alleles
+are dropped (and logged). `--mask` and `--region` apply, by the record's position; `--biallelic-snps`
+does not.
+
+The window columns mirror the SNP ones: `female_indels`, `male_indels`, `diff_female_male_indels`,
+`ratio_male_female_indels`, and `prop_female_indels` / `prop_male_indels` over `n_indels_used`, the
+indel records of the window with enough depth in both pools and a difference between them. Indels
+enter `sex_linkage_score` but no other statistic (not Fst, heterozygosity, the PCA, the SFS or the
+sex-linkage model).
+
+Read these counts with more caution than the SNP ones: `AD` of an indel is less reliable, as reads
+that end near it often align without the gap and so count for REF.
 
 ### Pool-model SFS
 
@@ -377,15 +408,51 @@ reference:
 - `fst`;
 - `|depth_ratio_log2|`, the depth difference between the pools;
 - the density of pool-specific SNPs, `(female_snps + male_snps) / n_callable_sites`;
-- `|pi_female - pi_male|`, the difference of nucleotide diversity.
+- the density of pool-specific indels, `(female_indels + male_indels) / n_callable_sites`.
 
 Negative z-scores count as 0, and the score is the mean of the signals defined in the window (`NA` when
 none is). It is a rank for finding candidate windows, not a p-value. The z-scores need many windows
 that are mostly autosomal, and a signal without spread (MAD 0) is left out.
 
 The **sign** gives the system: positive when the male pool carries the pool-specific SNPs (XY-like),
-negative when the female pool does (ZW-like). With equal counts, a lower male depth (`depth_ratio_log2`
-> 0) gives a positive score and a lower female depth a negative one; the score is positive otherwise.
+negative when the female pool does (ZW-like). With equal counts, the depth decides. Where one pool nearly
+has no reads (relative depth below 0.1, and above 0.2 in the other pool), the sign is that of the pool with
+the sequence: positive for male-limited, negative for female-limited. Otherwise the pool with the lower
+depth is taken as hemizygous, unless the depths differ more than 4-fold (the sign is then that of the
+deeper pool): a lower male depth (`depth_ratio_log2` > 0) gives a positive score and a
+lower female depth a negative one. The score is positive when neither says anything.
+
+### Sex-linkage model
+
+pyPSASS fits a probabilistic model of sex-linkage to the two pools, adapted from SDpop (Käfer et al.
+2021). The full method is in [`modelling_sex_linked_sites.md`](modelling_sex_linked_sites.md), and an
+illustrated explanation with the simulation results in [`docs/sex_model.html`](docs/sex_model.html)
+(open it in a browser). Three posteriors are given for XY and for ZW linkage, as dashboard tracks
+(`posterior_frequency`, `posterior_depth`, `posterior_integrated`):
+
+| Columns of `windows.tsv` | Model |
+|---|---|
+| `post_freq_a`, `post_freq_xy`, `post_freq_zw`, `log10_bf_xy`, `log10_bf_zw`, `n_sites_model` | allele frequencies: geometric mean of the site likelihoods, without a prior |
+| `post_depth_<class>`, `post_depth_xy`, `post_depth_zw`, `depth_class` | relative depth: mixture over hemizygous, sex-limited and duplicated classes |
+| `post_joint_xy`, `post_joint_zw`, `sex_call` | both, on joint window classes |
+| `d_x`, `d_y`, `dxy`, `d_z`, `d_w`, `dzw` | diversity and divergence of the gametologs, for windows called sex-linked |
+
+`sex_model_sites.tsv` has the site posteriors with (`prior_post_*`) and without (`post_*`) the genome-wide
+prior. `summary.json` (`sex_model`) has the fitted parameters, BIC of each model and the selected one.
+
+Read the posteriors with these points in mind:
+
+- A window without any signal sits **near 1/3** in `post_freq_*` (three types, no prior), not near 0.
+- The default threshold 0.5 was set on simulated data without sex-linkage (see `docs/sex_model.html`).
+- The depth posterior is 0 in young sex-linked regions, where both gametologs map.
+- `y_specific` / `w_specific` mean male- / female-limited depth: one pool below 0.1 of the median, the other
+  above 0.2, whatever the copy number. A male-limited B chromosome looks the same as Y-specific sequence.
+- When no sex chromosome is selected genome-wide (`auto` mode), the window and site posteriors only compare
+  the types with each other and are weak evidence; the QC report and the dashboard say so.
+- Give `--pool-size-female` and `--pool-size-male` when you know them. Without them an effective size is
+  estimated from the data.
+- The model assumes both pools come from one population, and the depth model that most of the genome is
+  autosomal. With `--region` the depth median is that of the region.
 
 ### Window PCA: `pc1_female`, `pc1_male` and `pc1_var`
 
@@ -413,4 +480,71 @@ Compare the two loadings along the genome:
 
 Both are `NA` with fewer than 2 used sites or without variance. Windows in which the loadings leave
 the genome-wide pattern are candidates for sex-linked regions; `female_snps` and `male_snps` tell XY
-from ZW.
+from ZW. See [Expected signals by sex-chromosome scenario](#expected-signals-by-sex-chromosome-scenario)
+for what each system should give.
+
+### Expected signals by sex-chromosome scenario
+
+What each metric should show depends on the sex-determination system, on how far the sex chromosomes have
+diverged, and on how the reads of the two gametologs (X/Y or Z/W) map. This section gives the expectations
+for an ideal case (large pools, even depth, the same number of individuals in each pool) so that windows can
+be read against them. Real data add noise, and depth and Fst are only as clean as the mapping.
+
+**Site model.** For a biallelic site, let `x` be the ALT frequency among the X (or Z) copies and `y` among
+the Y (or W) copies. The frequency of each pool is the mean over its chromosomes:
+
+| Site | Female pool | Male pool | Difference |
+|---|---|---|---|
+| autosomal, or no sex chromosomes | `p` | `p` | 0 |
+| XY, X and Y reads on the same locus (collapsed) | `x` | `(x + y) / 2` | `(y - x) / 2` |
+| ZW, Z and W reads on the same locus (collapsed) | `(z + w) / 2` | `z` | `(w - z) / 2` |
+| X-linked (XY) or Z-linked (ZW) with no Y or W reads (hemizygous) | `x` | `x` | 0 (the depth differs) |
+
+The difference between the pools is at most 0.5, reached when the X and the Y (or Z and W) are fixed for
+different alleles. The pool-specific rule (`--freq-het` against `--freq-hom`) then selects the allele
+**that the X (or Z) carries**: with X fixed REF and Y fixed ALT, the female pool is at REF 1 and the male pool
+at REF 0.5, so REF is the male-specific allele, and it is the one reported in `pool_specific_snps.tsv`, not
+the Y allele. With X fixed ALT and Y fixed REF it is ALT. It is flagged only when the X (or Z) copies are
+fixed, or nearly, for that allele.
+
+**Reference genome.** A reference from the **homogametic** sex (XX or ZZ) holds only the X (or Z). Y (or W)
+reads then map onto the X (or Z) where they are similar enough (collapsed), onto paralogs, or not at all
+(hemizygous). A reference from the **heterogametic** sex (XY or ZW) also holds the Y (or W), whose reads come
+from one pool only. A haplotype assembly can hold the X in one haplotype and the Y in the other, so check
+which one is used. Sites with a Y- or W-only region fail `--min-depth` in the other pool: they count in
+`n_sites_dropped`, not in `n_sites_used`.
+
+**Expected values.** `depth_ratio` is `rel_depth_female / rel_depth_male`: each pool's depth is divided by its
+median window depth, so 1 means the depth of a typical (mostly autosomal) window.
+
+| Scenario | `depth_ratio` | `fst` | pool-specific SNPs | `avg_het_*` | `pc1_female`, `pc1_male` | `sex_linkage_score` |
+|---|---|---|---|---|---|---|
+| **Autosome**, or **no sex chromosomes** | 1 | about 0 (slightly above or below by chance) | none, apart from chance and paralog artefacts | equal | about 0.71, 0.71 | around 0 (the reference of the z-scores) |
+| **XY, collapsed**, X and Y fixed for different alleles | 1 | about 0.5 (`Hw` 0.25, `Hb` 0.5), not 1 | `male_snps` high, `female_snps` 0 (`diff_female_male_snps` < 0) | male higher (0.5 heterozygosity at each such site, 0 in the female pool) | about 1, 0 | positive, high |
+| **ZW, collapsed**, Z and W fixed for different alleles | 1 | about 0.5 | `female_snps` high, `male_snps` 0 (`diff_female_male_snps` > 0) | female higher | about 0, 1 | negative, high |
+| **XY or ZW, collapsed, one gametolog polymorphic** (young or partly differentiated) | 1 | between 0 and 0.5 (about 0.1 for X at ALT 0.5 with Y fixed ALT, about 0.24 for X fixed REF with Y at ALT 0.5) | none: the rule needs the pools at 0.5 and 1 | the heterogametic pool higher | from 0.71, 0.71 to 1, 0 | small |
+| **X and Y (or Z and W) fixed for the same allele** | 1 | not applicable | none | none | none | no variant: absent from the VCF (or in `n_sites_dropped` if the pools are fixed for the same allele) |
+| **XY, hemizygous X** (Y degenerated, or its reads not mapped here) | about 2 | about 0 | none | equal, about 3/4 of the autosomal value under neutrality (smaller effective size of the X) | about 0.71, 0.71 | positive (sign from the depth, no SNP bias) |
+| **ZW, hemizygous Z** | about 0.5 | about 0 | none | equal, about 3/4 of the autosomal value | about 0.71, 0.71 | negative |
+| **Y-specific region** (heterogametic reference) | about 0 (the female pool has no reads) | `NA` (no site used) | none: the sites fail `--min-depth` in the female pool | 0 in both pools (no site used) | `NA` | positive (sign from the male-limited depth) |
+| **W-specific region** (heterogametic reference) | very high (the male pool has no reads) | `NA` | none | 0 in both pools (no site used) | `NA` | negative (sign from the female-limited depth) |
+| **Pseudoautosomal region**, or the recombining edge of a sex-linked region | 1 | rises towards the sex-determining locus: the difference between the pools falls as `(1 - 2r)` with the recombination fraction `r` | a few near the locus (small `r`), none far from it | equal | from 0.71, 0.71 to 1, 0 | rises towards the locus |
+| **Young sex-determining region**, a single sex-linked locus | 1 | small over a window (few sites differ) | a narrow peak of `male_snps` or `female_snps` | equal outside the peak | about 0.71, 0.71 except in the peak | small except over the peak |
+| **B chromosome** (supernumerary, absent from some individuals) | `n_B,female / n_B,male`, the mean B copy numbers of the pools, over a broad block (often a whole contig) | low to moderate (B alleles are at frequency `n_B / (n_B + 2)` per pool, so the pools differ if their copy numbers differ) | rare: it needs the pools at 0.5 and 1, i.e. one B in each individual of one sex and none in the other | higher where B copies add variation | about 0.71, 0.71 | mostly set by the depth signal; its sign follows the pool with more B |
+
+Notes:
+
+- **Sign of `sex_linkage_score`:** positive for a male-carried signal (XY-like), negative for a female-carried
+  one (ZW-like), set by the pool-specific SNP counts and, when they are equal, by the depth (see
+  [Sex-linkage score](#sex-linkage-score)).
+- **Pool without reads:** if the female pool has no reads, `depth_ratio` is 0. If the male pool has none, the
+  ratio divides by 0 and is `NA`. `depth_ratio_log2` is `NA` in both cases, but the score still takes the
+  sign of the pool with the sequence. Mismapped reads often leave a few reads in the absent pool, so look at `depth_female` and
+  `depth_male` themselves.
+- **Mapping artefacts** (Y reads mapped onto the X, repeats, paralogs) lower `avg_mapq_*`, raise
+  `prop_multimap_*` and `prop_multiallelic_sites`, and can make a hemizygous or Y-specific region look
+  collapsed, with heterozygosity in the male pool. Check these columns where a signal looks unusual.
+- **Window mixing:** a window can contain several cases (a collapsed region next to a hemizygous one) and
+  averages the signals of its sites. The values above are for a window holding one case.
+- **Ceiling of Fst:** with pools of equal size, a fixed X/Y (or Z/W) difference reaches 0.5, not 1, since the
+  homogametic pool has no Y (or W) chromosomes.

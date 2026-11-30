@@ -784,6 +784,8 @@ dependencies = [
     { name = "pysam" },
     { name = "scikit-allel" },
     { name = "scikit-learn" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "tqdm" },
 ]
 
@@ -803,6 +805,7 @@ requires-dist = [
     { name = "pysam" },
     { name = "scikit-allel" },
     { name = "scikit-learn" },
+    { name = "scipy" },
     { name = "tqdm", specifier = ">=4.70.1" },
 ]
 

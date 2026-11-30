@@ -1,5 +1,6 @@
 """The controls of the dashboard, in a real browser. Skipped without R, playwright or a browser."""
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -34,7 +35,11 @@ PANELS = "Object.keys(g.layout).filter(k => k.startsWith('yaxis')).map(k => g.la
 def browser():
     with sync_api.sync_playwright() as playwright:
         try:
-            instance = playwright.chromium.launch(args=WEBGL)
+            # display variables of some dev containers (Wayland) break software WebGL: plots would
+            # then be replaced by a "no WebGL" message that swallows the mouse
+            display = {"WAYLAND_DISPLAY", "DISPLAY", "XDG_SESSION_TYPE"}
+            env = {k: v for k, v in os.environ.items() if k not in display}
+            instance = playwright.chromium.launch(args=WEBGL, env=env)
         except sync_api.Error as exc:
             pytest.skip(f"no browser: {exc.message.splitlines()[0]}")
         yield instance
@@ -49,13 +54,13 @@ def dashboard(tmp_path_factory) -> Path:
     table["fst"] = table["fst"].astype(object)
     table.loc[(table["contig"] == "Chr2") & (table["pos"] < 10_000), "fst"] = "NA"
     table.to_csv(windows, sep="\t", index=False)
-    snps, fst = snp_tables(tmp, "Chr1")
+    snps, indels, fst = snp_tables(tmp, "Chr1")
     snp_rows = pd.read_csv(snps, sep="\t", keep_default_na=False)
     snp_rows.loc[snp_rows["pos"] > 5, "pool"] = "male"
     snp_rows.to_csv(snps, sep="\t", index=False)
     output = tmp / "dashboard.html"
     bounds = {name: (0, length) for name, length in LENGTHS.items()}
-    render_dashboard(windows, snps, fst, bounds, output)
+    render_dashboard(windows, snps, indels, fst, bounds, output)
     return output
 
 
@@ -100,7 +105,7 @@ class Page:
         self.settle()
 
     def metric(self, group: str, name: str):
-        rows = self.page.locator(f"#metric-list h3:has-text('{group}') ~ .row")
+        rows = self.page.locator(f"#metric-list [data-table='{group}'] .row")
         return rows.filter(has=self.page.get_by_text(name, exact=True)).first.locator("input")
 
     def drag(self, start: float, end: float) -> None:
@@ -152,13 +157,38 @@ def test_segregation_charts(browser, bams, pool_vcf, tmp_path):
 
 
 def test_defaults(page):
-    assert page.plot(PANELS) == ["fst", "female_snps", "male_snps", "diff_female_male_snps", "depth_ratio"]
+    # the window table of the tests has no sex_linkage_score and no posterior
+    assert page.plot(PANELS) == ["fst", "diff_female_male_snps", "depth_ratio"]
     assert page.count() == len(LENGTHS)
-    assert page.plot("g.layout.xaxis.anchor") == "y5"  # the axis is under the last panel
-    colours = page.plot("g.data.map(d => [...new Set([d.marker.color].flat())].sort())")
-    # alternate contigs use a lighter shade; the signed panels (difference, depth ratio) mix colours
-    assert [c in tones for c, tones in zip(["#222222", "#D55E00", "#0072B2"], colours)] == [True] * 3
-    assert {"#D55E00", "#0072B2"} & (set(colours[3]) | set(colours[4]))
+    assert page.plot("g.layout.xaxis.anchor") == "y3"  # the axis is under the last panel
+    # alternate contigs use a lighter shade
+    assert panel_colours(page, 0) == {"#222222", "#9A9A9A"}
+    # every window of the test table has more male SNPs; both pools have the same depth
+    assert {"#0072B2", "#7CC4EE"} <= panel_colours(page, 1)
+    assert panel_colours(page, 2) == {"#222222", "#9A9A9A"}
+    page.metric("windows", "female_snps").check()
+    page.settle()
+    assert panel_colours(page, 1) == {"#D55E00", "#F2A65E"}
+    # one colour per trace: a colour per point is slow to draw
+    assert page.plot("g.data.every(d => typeof d.marker.color === 'string')")
+
+
+def panel_colours(page, n: int) -> set[str]:
+    axis = "y" if n == 0 else f"y{n + 1}"
+    return set(page.plot(f"g.data.filter(d => d.yaxis === '{axis}').map(d => d.marker.color)"))
+
+
+def test_wheel_over_the_plots_scrolls_the_page(page):
+    for metric in ("female_snps", "male_snps", "depth_female", "depth_male"):
+        page.metric("windows", metric).check()
+    page.settle()
+    box = page.page.locator("#plot").bounding_box()
+    before = page.plot("g.layout.yaxis.range && g.layout.yaxis.range.slice()")
+    page.page.mouse.move(box["x"] + box["width"] / 2, box["y"] + 150)
+    page.page.mouse.wheel(0, 300)
+    page.settle()
+    assert page.page.evaluate("document.querySelector('main').scrollTop") > 0
+    assert page.plot("g.layout.yaxis.range && g.layout.yaxis.range.slice()") == before
 
 
 def test_search_hides_the_other_contigs(page):
@@ -179,8 +209,16 @@ def test_contig_named_na_is_usable(page):
     page.only("NA")
     assert page.count() == 1
     assert page.plot("g.layout.xaxis.title.text").startswith("NA ")
-    assert page.plot("g.data[0].text[0]").startswith("NA:")
     assert page.x_range() == [0, LENGTHS["NA"]]
+    # hovering a point names the contig and the position
+    point = page.plot(
+        "(() => { const f = g._fullLayout, b = g.getBoundingClientRect();"
+        " return {x: b.left + f.xaxis._offset + f.xaxis.l2p(g.data[0].x[10]),"
+        " y: b.top + f.yaxis._offset + f.yaxis.l2p(g.data[0].y[10])}; })()"
+    )
+    page.page.mouse.move(point["x"], point["y"])
+    page.settle()
+    assert "NA:10,500" in page.page.text_content("#plot .hoverlayer")
 
 
 def test_several_contigs(page):
@@ -351,7 +389,7 @@ def test_drag_and_double_click_zoom(page):
     assert low == pytest.approx(10_000, abs=2_000)
     assert high == pytest.approx(20_000, abs=2_000)
     assert abs(int(page.page.input_value("#region-start")) - low) < 2
-    page.metric("windows", "pi_male").check()
+    page.metric("windows", "avg_het_male").check()
     page.settle()
     assert page.x_range() == [low, high]  # a new metric keeps the zoom
     page.double_click()
@@ -366,7 +404,7 @@ def test_zoom_still_works_after_selecting_nothing(page):
     total = sum(LENGTHS.values())
     page.drag(0.2, 0.4)
     assert page.x_range()[1] == pytest.approx(0.4 * total, abs=0.03 * total)
-    page.metric("windows", "pi_male").check()
+    page.metric("windows", "avg_het_male").check()
     page.settle()
     assert page.x_range()[1] == pytest.approx(0.4 * total, abs=0.03 * total)
     page.double_click()
@@ -375,11 +413,15 @@ def test_zoom_still_works_after_selecting_nothing(page):
 
 def test_metric_groups(page):
     groups = page.page.locator("#metric-list h3").all_inner_texts()
-    assert groups == ["windows.tsv", "pool_specific_snps.tsv", "fst_sites.tsv"]
+    # the window table of the tests has no sex-linkage model: two of the four window groups
+    assert groups == [
+        "Core signals", "Data",
+        "pool_specific_snps.tsv", "pool_specific_indels.tsv", "fst_sites.tsv",
+    ]  # fmt: skip
     before = page.plot("g.data.length")
     page.metric("pool_specific_snps", "mapq_female").check()
     page.settle()
-    assert page.plot("g.data.length") == before + 2
+    assert page.plot("g.data.length") == before + 4  # two pools, two tones of contigs
     assert page.plot("g.data.filter(d => d.showlegend).map(d => d.name)") == [
         "Female-specific",
         "Male-specific",
@@ -395,10 +437,58 @@ def test_metric_groups(page):
     assert "site fst" not in page.plot(PANELS)
 
 
+def test_window_metrics_by_approach(browser, tmp_path):
+    windows = window_table(tmp_path / "windows.tsv", {"Chr1": 20_000})
+    table = pd.read_csv(windows, sep="\t")
+    for model in ("freq", "depth", "joint"):
+        table[f"post_{model}_xy"] = 0.9
+        table[f"post_{model}_zw"] = 0.05
+    for column in ("n_sites_model", "d_x", "pc1_var", "a_new_column", "male_indels"):
+        table[column] = 1.0
+    table.to_csv(windows, sep="\t", index=False)
+    snps, indels, fst = snp_tables(tmp_path, "Chr1")
+    render_dashboard(
+        windows, snps, indels, fst, {"Chr1": (0, 20_000)}, tmp_path / "d.html", summary=None
+    )
+    opened = Page(browser, tmp_path / "d.html").ready()
+    groups = opened.page.evaluate(
+        "Object.fromEntries([...document.querySelectorAll('#metric-list [data-table=windows]')]"
+        ".map(d => [d.querySelector('h3').textContent,"
+        " [...d.querySelectorAll('.row label')].map(l => l.textContent)]))"
+    )
+    assert list(groups) == ["Core signals", "Model decision", "Data", "Model details"]
+    assert {"fst", "male_indels", "depth_ratio"} <= set(groups["Core signals"])
+    assert groups["Model decision"] == [
+        "posterior_frequency", "posterior_depth", "posterior_integrated"
+    ]  # fmt: skip
+    assert groups["Data"][0] == "pc1_var" and groups["Data"][-1] == "a_new_column"
+    assert groups["Model details"] == ["n_sites_model", "d_x"]
+    # no column is listed twice or left out
+    listed = [metric for metrics in groups.values() for metric in metrics]
+    assert len(listed) == len(set(listed))
+    expected = {c for c in table.columns if c not in ("contig", "start", "end", "pos")}
+    expected = {c for c in expected if not c.startswith("post_")}
+    assert set(listed) == expected | set(groups["Model decision"])
+    # the panels follow the list, whatever the order of ticking
+    opened.metric("windows", "d_x").check()
+    opened.metric("windows", "male_indels").check()
+    opened.settle()
+    panels = opened.plot(PANELS)
+    assert panels == [metric for metric in listed if metric in panels]
+    # every group starts open and can be folded, which keeps its metrics ticked
+    assert opened.page.evaluate("[...document.querySelectorAll('#metric-list details')]"
+                                ".every(d => d.open)")  # fmt: skip
+    opened.page.click("#metric-list summary:has-text('Model details')")
+    assert not opened.metric("windows", "d_x").is_visible()
+    assert opened.plot(PANELS) == panels
+    assert opened.errors == []
+    opened.page.close()
+
+
 def test_missing_values_are_gaps(page):
     page.only("Chr2")
-    values = page.plot("g.data[0].y")
-    assert values[:9] == [None] * 9
+    values = page.plot("Array.from(g.data[0].y)")
+    assert np.isnan(values[:9]).all()  # NaN is not drawn
     assert 0 not in values
     assert np.isclose(values[20], 0.1)
 
@@ -414,9 +504,9 @@ def test_no_metric(page):
 def test_unusual_contig_name(browser, tmp_path):
     name = 'a</script><b>"x"&T'
     windows = window_table(tmp_path / "windows.tsv", {name: 5000, "c": 5000})
-    snps, fst = snp_tables(tmp_path, name)
+    snps, indels, fst = snp_tables(tmp_path, name)
     output = tmp_path / "d.html"
-    render_dashboard(windows, snps, fst, {name: (0, 5000), "c": (0, 5000)}, output)
+    render_dashboard(windows, snps, indels, fst, {name: (0, 5000), "c": (0, 5000)}, output)
     opened = Page(browser, output).ready()
     assert opened.errors == []
     labels = opened.page.locator("#contig-list label span").all_inner_texts()
@@ -427,14 +517,16 @@ def test_unusual_contig_name(browser, tmp_path):
 
 def test_rows_left_out_are_stated(browser, tmp_path):
     windows = window_table(tmp_path / "windows.tsv", {"c": 9000})
-    snps, fst = snp_tables(tmp_path)
+    snps, indels, fst = snp_tables(tmp_path)
     output = tmp_path / "d.html"
-    render_dashboard(windows, snps, fst, {"c": (0, 9000)}, output, max_rows=3, max_windows=4)
+    bounds = {"c": (0, 9000)}
+    render_dashboard(windows, snps, indels, fst, bounds, output, max_rows=3, max_windows=4)
     opened = Page(browser, output).ready()
     notices = opened.page.locator("#notices p").all_inner_texts()
-    assert len(notices) == 3
+    assert len(notices) == 4
     assert notices[0].startswith("windows.tsv: showing 4 of 9 rows")
-    assert notices[2].startswith("fst_sites.tsv: showing 3 of 10 rows (the highest Fst)")
+    assert notices[2].startswith("pool_specific_indels.tsv: showing 3 of 10 rows (evenly spaced")
+    assert notices[3].startswith("fst_sites.tsv: showing 3 of 10 rows (the highest Fst)")
     opened.page.close()
 
 
@@ -452,9 +544,9 @@ def test_page_that_cannot_load_says_so(browser, dashboard, tmp_path):
 def test_contig_bands_are_limited(browser, tmp_path):
     lengths = {f"s{i}": 2000 for i in range(401)}
     windows = window_table(tmp_path / "windows.tsv", lengths)
-    snps, fst = snp_tables(tmp_path, "s0")
+    snps, indels, fst = snp_tables(tmp_path, "s0")
     output = tmp_path / "d.html"
-    render_dashboard(windows, snps, fst, {n: (0, ln) for n, ln in lengths.items()}, output)
+    render_dashboard(windows, snps, indels, fst, {n: (0, ln) for n, ln in lengths.items()}, output)
     opened = Page(browser, output).ready()
     assert opened.plot("g.layout.shapes.length") == 0  # too many contigs to shade
     opened.page.click("#contigs-none")
@@ -500,11 +592,11 @@ def igv_run(tmp_path_factory) -> dict[str, Path]:
     vcf.write_text(IGV_VCF)
     vcf_gz = Path(pysam.tabix_index(str(vcf), preset="vcf", force=True, csi=True))
     windows = window_table(tmp / "windows.tsv", IGV_LENGTHS, step=10_000)
-    snps, fst = snp_tables(tmp, "chr1")
+    snps, indels, fst = snp_tables(tmp, "chr1")
     output = tmp / "dashboard.html"
     bounds = {name: (0, length) for name, length in IGV_LENGTHS.items()}
     igv = IgvInfo(IGV_LENGTHS, female.name, male.name, vcf_gz.name, 0)
-    render_dashboard(windows, snps, fst, bounds, output, igv=igv)
+    render_dashboard(windows, snps, indels, fst, bounds, output, igv=igv)
     write_dashboard_files(tmp / "dashboard_files.json", female, male, vcf_gz)
     return {
         "dashboard": output,
@@ -646,6 +738,8 @@ def test_dashboard_without_igv_has_no_panel(page):
 
 
 def test_igv_served_by_pypsass_view_shows_the_files_of_the_run(browser, igv_run):
+    # without saved intervals the browser logs the 404 of their file as an error
+    (igv_run["dashboard"].parent / "pypsass_intervals.bed").touch()
     url, stop = start_server(igv_run["dashboard"].parent)
     page = Page(browser, url + "/").ready()
     try:
@@ -699,7 +793,7 @@ def test_y_axis_wheel_drag_and_reset(page):
     page.settle()
     after = page.plot("g._fullLayout.yaxis.range.slice()")
     assert after[1] - after[0] > before[1] - before[0]
-    page.metric("windows", "pi_male").check()
+    page.metric("windows", "avg_het_male").check()
     page.settle()
     assert page.plot("g._fullLayout.yaxis.range.slice()") == pytest.approx(after)
     page.page.mouse.move(where["x"], where["y"])
@@ -737,6 +831,45 @@ def test_alignment_bar_is_moved_with_the_mouse(page):
     assert moved["x"] == pytest.approx(box["x"] + 100, abs=2)
     page.page.dblclick("#align-bar", position={"x": 5, "y": 100})
     assert bar.bounding_box()["x"] == pytest.approx(box["x"], abs=2)
-    page.metric("windows", "pi_male").check()  # the bar stays through a redraw
+    page.metric("windows", "avg_het_male").check()  # the bar stays through a redraw
     page.settle()
     assert bar.is_visible()
+
+
+def test_posterior_tracks_group_xy_and_zw(browser, tmp_path):
+    windows = window_table(tmp_path / "windows.tsv", {"Chr1": 20_000})
+    table = pd.read_csv(windows, sep="\t")
+    for model in ("freq", "depth", "joint"):
+        table[f"post_{model}_xy"] = 0.9
+        table[f"post_{model}_zw"] = 0.05
+    table["depth_class"], table["sex_call"] = "normal", "xy_young"
+    table.to_csv(windows, sep="\t", index=False)
+    snps, indels, fst = snp_tables(tmp_path, "Chr1")
+    render_dashboard(
+        windows, snps, indels, fst, {"Chr1": (0, 20_000)}, tmp_path / "d.html",
+        summary=None,
+    )  # fmt: skip
+    opened = Page(browser, tmp_path / "d.html").ready()
+    tracks = ["posterior_frequency", "posterior_depth", "posterior_integrated"]
+    # the integrated posterior is shown by default; add the two others
+    assert [p for p in opened.plot(PANELS) if p.startswith("posterior")] == tracks[2:]
+    for track in tracks[:2]:
+        opened.metric("windows", track).check()
+    opened.settle()
+    panels = opened.plot(PANELS)
+    assert [p for p in panels if p.startswith("posterior")] == tracks
+    # the two columns of a track are one checkbox; the text columns are no metric
+    labels = opened.page.locator("#metric-list .row label").all_inner_texts()
+    assert set(tracks) <= {label.strip() for label in labels}
+    assert not [x for x in labels if x.startswith("post_") or x in ("sex_call", "depth_class")]
+    names = opened.plot("g.data.filter(d => d.showlegend).map(d => d.name)")
+    assert [n for n in names if n in ("XY", "ZW")] == ["XY", "ZW"]
+    series = opened.plot("g.data.filter(d => d.name === 'XY').map(d => d.y[0])")
+    assert series == [0.9, 0.9, 0.9]
+    untitled = opened.page.evaluate(
+        "[...document.querySelectorAll('#metric-list .row label')]"
+        ".filter(l => l.textContent.includes('posterior') && !l.title).length"
+    )
+    assert untitled == 0
+    assert opened.errors == []
+    opened.page.close()

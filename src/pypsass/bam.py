@@ -144,25 +144,25 @@ def read_depth(
     return scan_bam(path, contig, start, end, min_mapq).depth
 
 
-def read_mapq(path: Path, contig: str, start: int, end: int, min_mapq: int = 0) -> BaseMapq:
+def read_mapq(path: Path, contig: str, start: int, end: int) -> BaseMapq:
     """Mapping quality of the reads aligned to each base of ``[start, end)`` of ``contig``.
 
-    Uses the reads counted by ``read_depth``. Deleted and skipped reference bases count for
-    no read.
+    Uses the reads counted by ``read_depth`` without a MAPQ filter: low-MAPQ reads are what the
+    values are there to show. Deleted and skipped reference bases count for no read.
     """
-    return scan_bam(path, contig, start, end, min_mapq).mapq
+    return scan_bam(path, contig, start, end).mapq
 
 
 @dataclass(frozen=True)
 class BamScan:
-    """What one pass over the reads of an interval gives: per-base MAPQ (and depth), read counts."""
+    """What one pass over the reads of an interval gives: per-base depth and MAPQ, read counts.
+
+    ``depth`` counts the reads of at least the minimum MAPQ, ``mapq`` describes all of them.
+    """
 
     mapq: BaseMapq
     reads: ReadCounts
-
-    @property
-    def depth(self) -> np.ndarray:
-        return self.mapq.n_reads
+    depth: np.ndarray
 
 
 def is_multimapping(r: pysam.AlignedSegment) -> bool:
@@ -207,8 +207,14 @@ class _BlockSums:
         self.weights: list[int] = []
         self.multi: list[int] = []
         self.n_multi = np.zeros(self.size + 1, dtype=np.int64)
+        self.counted: list[int] = []
+        self.depth = np.zeros(self.size + 1, dtype=np.int64)
 
-    def add(self, blocks: list[tuple[int, int]], weight: int, multi: bool) -> None:
+    def add(
+        self, blocks: list[tuple[int, int]], weight: int, multi: bool, counted: bool
+    ) -> None:
+        """Add a read's blocks; ``counted`` says whether it also counts in the depth."""
+        self.counted += [int(counted)] * len(blocks)
         self.blocks += blocks
         self.weights += [weight] * len(blocks)
         self.multi += [int(multi)] * len(blocks)
@@ -228,9 +234,17 @@ class _BlockSums:
         self.total -= np.bincount(hi, w, n).astype(np.int64)
         self.n_reads += np.bincount(lo, minlength=n) - np.bincount(hi, minlength=n)
         self.n_multi += np.bincount(lo, m, n).astype(np.int64) - np.bincount(hi, m, n).astype(np.int64)
+        c = np.array(self.counted, dtype=np.int64)[keep]
+        starts, stops = np.bincount(lo, c, n), np.bincount(hi, c, n)
+        self.depth += (starts - stops).astype(np.int64)
+        self.counted.clear()
         self.blocks.clear()
         self.weights.clear()
         self.multi.clear()
+
+    def depths(self) -> np.ndarray:
+        self.flush()
+        return np.cumsum(self.depth)[:-1]
 
     def result(self) -> BaseMapq:
         self.flush()
@@ -250,7 +264,8 @@ def scan_bam(
 ) -> BamScan:
     """Depth, mapping quality and read counts of ``[start, end)`` of ``contig``, in one pass.
 
-    Depth and MAPQ follow ``read_depth`` and ``read_mapq``. With ``count_from=(lo, hi)``, the
+    Depth and MAPQ follow ``read_depth`` and ``read_mapq``: ``min_mapq`` applies to the depth
+    only. With ``count_from=(lo, hi)``, the
     reads that start in ``[lo, hi)`` are also counted as ``count_reads`` does (all reads, before
     the depth filters), so that the reads of adjacent intervals are each counted once.
     ``io_threads`` extra threads decompress the file.
@@ -263,12 +278,13 @@ def scan_bam(
         for r in af.fetch(contig, start, end):
             if count_lo <= r.reference_start < count_hi:
                 counter.add(r)
-            if r.flag & _EXCLUDE_FLAGS or r.mapping_quality < min_mapq:
+            if r.flag & _EXCLUDE_FLAGS:
                 continue
             # 1 is added to the MAPQ so that MAPQ 0 reads still count in n_reads; it is removed
             # in _BlockSums.result
-            sums.add(r.get_blocks(), r.mapping_quality + 1, is_multimapping(r))
-    return BamScan(sums.result(), counter.counts())
+            quality = r.mapping_quality
+            sums.add(r.get_blocks(), quality + 1, is_multimapping(r), quality >= min_mapq)
+    return BamScan(sums.result(), counter.counts(), sums.depths())
 
 
 def count_reads_in(

@@ -90,15 +90,15 @@ def test_failing_dashboard_keeps_the_tables(bams, pool_vcf, tmp_path, monkeypatc
 
 def test_r_only_receives_the_rows_to_show(tmp_path, monkeypatch):
     windows = window_table(tmp_path / "windows.tsv", {"c": 9000})
-    snps, fst = snp_tables(tmp_path)
+    snps, indels, fst = snp_tables(tmp_path)
     count = tmp_path / "count.txt"
     body = f"""n=0
-while IFS= read -r line; do n=$((n+1)); done < "$5"
+while IFS= read -r line; do n=$((n+1)); done < "$6"
 echo "$n" > "{count}" """
     calls = fake_rscript(tmp_path, monkeypatch, body)
-    render_dashboard(windows, snps, fst, {"c": (0, 9000)}, tmp_path / "d.html", max_rows=3)
+    render_dashboard(windows, snps, indels, fst, {"c": (0, 9000)}, tmp_path / "d.html", max_rows=3)
     assert count.read_text().strip() == "4"  # the header and the 3 rows kept, of 10
-    assert " 9 10 10 " in calls.read_text()  # R is told the rows of the full tables
+    assert " 9 10 10 10 " in calls.read_text()  # R is told the rows of the full tables
 
 
 def test_no_plot_has_no_dashboard(bams, pool_vcf, tmp_path):
@@ -184,7 +184,8 @@ def window_table(path: Path, contigs: dict[str, int], step: int = 1000) -> Path:
                 {
                     "contig": contig, "start": start + 1, "end": end, "pos": (start + end + 1) // 2,
                     "n_sites_used": 5, "fst": 0.1, "avg_het_female": 0.2, "avg_het_male": 0.2,
-                    "pi_female": 0.01, "pi_male": 0.01, "female_snps": 0, "male_snps": rank, "diff_female_male_snps": -rank,
+                    "female_snps": 0, "male_snps": rank, "diff_female_male_snps": -rank,
+                    "female_indels": 0, "male_indels": rank, "diff_female_male_indels": -rank,
                     "depth_female": 30, "depth_male": 30, "rel_depth_female": 1,
                     "rel_depth_male": 1, "depth_ratio": 1, "depth_ratio_log2": 0,
                 }
@@ -326,7 +327,8 @@ def test_dashboard_is_self_contained_and_matches_the_tables(bams, pool_vcf, tmp_
     assert data["contigs"] == {"name": ["chr1", "chr2"], "start": [0, 0], "end": [50, 30]}
     win = pd.read_csv(out.windows, sep="\t")
     assert data["windows"]["metrics"] == [
-        c for c in win.columns if c not in ("contig", "start", "end", "pos")
+        c for c in win.columns
+        if c not in ("contig", "start", "end", "pos", "depth_class", "sex_call")
     ]
     assert data["windows"]["pos"] == win["pos"].tolist()
     assert data["windows"]["contig"] == [["chr1", "chr2"].index(c) for c in win["contig"]]
@@ -348,11 +350,12 @@ def test_dashboard_is_self_contained_and_matches_the_tables(bams, pool_vcf, tmp_
         "female_bam": bams[0].name,
         "male_bam": bams[1].name,
         "vcf": pool_vcf.name,
-        "min_mapq": 0,
+        "min_mapq": 20,  # the default of --min-map-quality
     }
 
 
-def snp_tables(tmp_path: Path, contig: str = "c") -> tuple[Path, Path]:
+def snp_tables(tmp_path: Path, contig: str = "c") -> tuple[Path, Path, Path]:
+    """Tables of pool-specific SNPs, of pool-specific indels and of Fst sites."""
     if '"' in contig:  # quoted like the tables that pypsass writes
         contig = '"' + contig.replace('"', '""') + '"'
     snps = tmp_path / "snps.tsv"
@@ -360,35 +363,42 @@ def snp_tables(tmp_path: Path, contig: str = "c") -> tuple[Path, Path]:
         "contig\tpos\tn_alleles\tpool\tallele\tmapq_female\tmapq_male\n"
         + "".join(f"{contig}\t{p}\t2\tfemale\tT\t60\tNA\n" for p in range(1, 11))
     )
+    indels = tmp_path / "indels.tsv"
+    indels.write_text(
+        "contig\tpos\tn_alleles\tpool\tref\tallele\tmapq_female\tmapq_male\n"
+        + "".join(f"{contig}\t{p}\t2\tmale\tT\tTA\t60\tNA\n" for p in range(1, 11))
+    )
     fst = tmp_path / "fst.tsv"
     fst.write_text(
         "contig\tpos\tn_alleles\tfst\tmapq_female\tmapq_male\n"
         + "".join(f"{contig}\t{p}\t2\t{p / 100}\t60\t60\n" for p in range(1, 11))
     )
-    return snps, fst
+    return snps, indels, fst
 
 
 @needs_r
 def test_dashboard_row_limit(tmp_path):
     windows = window_table(tmp_path / "windows.tsv", {"c": 5000})
-    snps, fst = snp_tables(tmp_path)
+    snps, indels, fst = snp_tables(tmp_path)
     output = tmp_path / "d.html"
-    render_dashboard(windows, snps, fst, {"c": (0, 5000)}, output, max_rows=3)
+    render_dashboard(windows, snps, indels, fst, {"c": (0, 5000)}, output, max_rows=3)
     data = dashboard_data(output)
     assert data["windows"]["n_kept"] == data["windows"]["n_total"] == 5  # never limited
     assert (data["fst_sites"]["n_total"], data["fst_sites"]["n_kept"]) == (10, 3)
     assert data["fst_sites"]["pos"] == [8, 9, 10]  # the highest Fst, in position order
     assert (data["snps"]["n_total"], data["snps"]["n_kept"]) == (10, 3)
     assert data["snps"]["pos"][0] == 1 and data["snps"]["pos"][-1] == 10  # evenly spaced
+    assert (data["indels"]["n_total"], data["indels"]["n_kept"]) == (10, 3)
+    assert set(data["indels"]["pool"]) == {"male"}
 
 
 @needs_r
 def test_dashboard_windows_limit(tmp_path, caplog):
     windows = window_table(tmp_path / "windows.tsv", {"c": 9000})
-    snps, fst = snp_tables(tmp_path)
+    snps, indels, fst = snp_tables(tmp_path)
     output = tmp_path / "d.html"
     with caplog.at_level("WARNING", logger="pypsass"):
-        render_dashboard(windows, snps, fst, {"c": (0, 9000)}, output, max_windows=3)
+        render_dashboard(windows, snps, indels, fst, {"c": (0, 9000)}, output, max_windows=3)
     data = dashboard_data(output)["windows"]
     assert (data["n_total"], data["n_kept"]) == (9, 3)
     assert data["pos"][0] == 500 and data["pos"][-1] == 8500  # evenly spaced, with both ends
@@ -398,15 +408,16 @@ def test_dashboard_windows_limit(tmp_path, caplog):
 @needs_r
 def test_dashboard_states_exact_row_totals(tmp_path):
     windows = window_table(tmp_path / "windows.tsv", {"c": 5000})
-    snps, fst = snp_tables(tmp_path)
+    snps, indels, fst = snp_tables(tmp_path)
     contigs = tmp_path / "contigs.tsv"
     contigs.write_text("contig\tstart\tend\nc\t0\t5000\n")
     output = tmp_path / "d.html"
     script = figures_module._DASHBOARD_SCRIPT
     result = subprocess.run(
         [
-            shutil.which("Rscript"), "--vanilla", str(script), str(windows), str(snps), str(fst),
-            str(contigs), str(output), "1058962", "2345678", "12345678", str(script.parent),
+            shutil.which("Rscript"), "--vanilla", str(script), str(windows), str(snps), str(indels),
+            str(fst), str(contigs), str(output), "1058962", "2345678", "3456789", "12345678",
+            str(script.parent),
         ],
         capture_output=True,
         text=True,
@@ -415,15 +426,16 @@ def test_dashboard_states_exact_row_totals(tmp_path):
     data = dashboard_data(output)
     assert data["windows"]["n_total"] == 1058962
     assert data["snps"]["n_total"] == 2345678
+    assert data["indels"]["n_total"] == 3456789
     assert data["fst_sites"]["n_total"] == 12345678
 
 
 @needs_r
 def test_dashboard_contig_named_na(tmp_path):
     windows = window_table(tmp_path / "windows.tsv", {"NA": 5000, "c": 5000})
-    snps, fst = snp_tables(tmp_path, "NA")
+    snps, indels, fst = snp_tables(tmp_path, "NA")
     output = tmp_path / "d.html"
-    render_dashboard(windows, snps, fst, {"NA": (0, 5000), "c": (0, 5000)}, output)
+    render_dashboard(windows, snps, indels, fst, {"NA": (0, 5000), "c": (0, 5000)}, output)
     data = dashboard_data(output)
     assert data["contigs"]["name"] == ["NA", "c"]
     assert set(data["windows"]["contig"]) == {0, 1}
@@ -447,9 +459,9 @@ def test_figures_contig_named_na(tmp_path):
 @needs_r
 def test_dashboard_unknown_contig_fails_clearly(tmp_path):
     windows = window_table(tmp_path / "windows.tsv", {"c": 5000})
-    snps, fst = snp_tables(tmp_path, "other")
+    snps, indels, fst = snp_tables(tmp_path, "other")
     with pytest.raises(InputError, match="missing from the analysed"):
-        render_dashboard(windows, snps, fst, {"c": (0, 5000)}, tmp_path / "d.html")
+        render_dashboard(windows, snps, indels, fst, {"c": (0, 5000)}, tmp_path / "d.html")
 
 
 @needs_r
@@ -460,16 +472,16 @@ def test_dashboard_with_spaces_in_paths(tmp_path, monkeypatch):
     results = tmp_path / "my results"
     results.mkdir()
     windows = window_table(results / "windows.tsv", {"c": 5000})
-    snps, fst = snp_tables(results)
+    snps, indels, fst = snp_tables(results)
     output = results / "d.html"
-    render_dashboard(windows, snps, fst, {"c": (0, 5000)}, output)
+    render_dashboard(windows, snps, indels, fst, {"c": (0, 5000)}, output)
     assert dashboard_data(output)["contigs"]["name"] == ["c"]
 
 
 @needs_r
 def test_failed_dashboard_keeps_the_previous_one(tmp_path, monkeypatch):
     windows = window_table(tmp_path / "windows.tsv", {"c": 5000})
-    snps, fst = snp_tables(tmp_path)
+    snps, indels, fst = snp_tables(tmp_path)
     output = tmp_path / "d.html"
     output.write_text("earlier run")
     assets = tmp_path / "assets"
@@ -477,7 +489,7 @@ def test_failed_dashboard_keeps_the_previous_one(tmp_path, monkeypatch):
     (assets / "dashboard.js").unlink()
     monkeypatch.setattr(figures_module, "_DASHBOARD_SCRIPT", assets / "dashboard.R")
     with pytest.raises(InputError, match="dashboard failed"):
-        render_dashboard(windows, snps, fst, {"c": (0, 5000)}, output)
+        render_dashboard(windows, snps, indels, fst, {"c": (0, 5000)}, output)
     assert output.read_text() == "earlier run"
     assert [p.name for p in tmp_path.glob("d.html*")] == ["d.html"]
 
@@ -486,9 +498,9 @@ def test_failed_dashboard_keeps_the_previous_one(tmp_path, monkeypatch):
 def test_dashboard_contig_names_stay_data(tmp_path):
     name = 'a</script><script>alert("x")</script>&T'
     windows = window_table(tmp_path / "windows.tsv", {name: 5000})
-    snps, fst = snp_tables(tmp_path, name)
+    snps, indels, fst = snp_tables(tmp_path, name)
     output = tmp_path / "d.html"
-    render_dashboard(windows, snps, fst, {name: (0, 5000)}, output)
+    render_dashboard(windows, snps, indels, fst, {name: (0, 5000)}, output)
     assert "<script>alert" not in output.read_text(encoding="utf-8")
     assert dashboard_data(output)["contigs"]["name"] == [name]
 
@@ -496,9 +508,9 @@ def test_dashboard_contig_names_stay_data(tmp_path):
 @needs_r
 def test_dashboard_reads_alleles_and_names_as_text(tmp_path):
     windows = window_table(tmp_path / "windows.tsv", {"T": 5000})  # would read as TRUE
-    snps, fst = snp_tables(tmp_path, "T")
+    snps, indels, fst = snp_tables(tmp_path, "T")
     output = tmp_path / "d.html"
-    render_dashboard(windows, snps, fst, {"T": (0, 5000)}, output)
+    render_dashboard(windows, snps, indels, fst, {"T": (0, 5000)}, output)
     data = dashboard_data(output)
     assert data["contigs"]["name"] == ["T"]
     assert data["snps"]["contig"][0] == 0

@@ -16,6 +16,7 @@
   const TABLES = [
     { key: "windows", file: "windows.tsv", title: "" },
     { key: "snps", file: "pool_specific_snps.tsv", title: "SNP " },
+    { key: "indels", file: "pool_specific_indels.tsv", title: "indel " },
     { key: "fst_sites", file: "fst_sites.tsv", title: "site " },
   ];
   const PANEL_HEIGHT = 170;
@@ -23,21 +24,74 @@
   const MIN_TICK_GAP = 0.03; // fraction of the x axis between contig labels
   const MAX_BANDS_CONTIGS = 200; // above this, shading every other contig makes each redraw slow
 
+  // Posterior tracks of the sex-linkage models: one panel each, with its XY and ZW columns.
+  const SEX_TRACKS = {
+    posterior_frequency: ["post_freq_xy", "post_freq_zw"],
+    posterior_depth: ["post_depth_xy", "post_depth_zw"],
+    posterior_integrated: ["post_joint_xy", "post_joint_zw"],
+  };
+  const SEX_SERIES = [["XY", COLORS.male], ["ZW", COLORS.female]];
+
+  // The metrics of windows.tsv by approach, in the order of the list and of the panels. A column
+  // that no group names goes to "Data", so that none is ever left out.
+  const OTHER_GROUP = "Data";
+  const WINDOW_GROUPS = [
+    ["Core signals", [
+      "fst", "female_snps", "male_snps", "diff_female_male_snps", "female_indels", "male_indels",
+      "depth_ratio", "sex_linkage_score",
+    ]],
+    ["Model decision", Object.keys(SEX_TRACKS)],
+    [OTHER_GROUP, [
+      "pc1_female", "pc1_male", "pc1_var", "n_sites_used", "n_sites_dropped", "n_callable_sites",
+      "n_callable_both", "depth_female", "depth_male", "rel_depth_female", "rel_depth_male",
+      "depth_ratio_log2", "prop_female_snps", "prop_male_snps", "ratio_male_female_snps",
+      "n_indels_used", "prop_female_indels", "prop_male_indels", "ratio_male_female_indels",
+      "diff_female_male_indels", "n_indels", "prop_indels", "avg_het_female", "avg_het_male",
+      "avg_mapq_female", "avg_mapq_male", "prop_multimap_female", "prop_multimap_male",
+      "prop_multiallelic_sites",
+    ]],
+    ["Model details", [
+      "n_sites_model", "post_freq_a", "log10_bf_xy", "log10_bf_zw", "d_x", "d_y", "dxy", "d_z",
+      "d_w", "dzw", "post_depth_normal", "post_depth_x_hemi", "post_depth_y_specific",
+      "post_depth_z_hemi", "post_depth_w_specific", "post_depth_duplicated", "post_depth_outlier",
+    ]],
+  ];
+  const POSTERIOR_RANGE = [-0.04, 1.04];
+
   const data = JSON.parse(document.getElementById("data").textContent);
   const element = (id) => document.getElementById(id);
   const plot = element("plot");
   const number = new Intl.NumberFormat("en-US");
 
+  const trackOf = (metric) =>
+    Object.keys(SEX_TRACKS).find((track) => SEX_TRACKS[track].includes(metric)) || metric;
+
+  // The groups of a table's metrics: [heading, metrics]. The two columns of a posterior track are
+  // one metric, and groups without a metric in this run are left out.
+  function metricGroups(key, file) {
+    if (key !== "windows") return [[file, data[key].metrics]];
+    const present = new Set(data[key].metrics.map(trackOf));
+    const named = new Set(WINDOW_GROUPS.flatMap(([, metrics]) => metrics));
+    const others = [...present].filter((metric) => !named.has(metric));
+    return WINDOW_GROUPS.map(([title, metrics]) => [
+      title,
+      [...metrics.filter((metric) => present.has(metric)), ...(title === OTHER_GROUP ? others : [])],
+    ]).filter(([, metrics]) => metrics.length > 0);
+  }
+
+  // The panels a table offers, in the order of its groups.
+  const panelMetrics = (key) => metricGroups(key).flatMap(([, metrics]) => metrics);
+
   const state = {
     contigs: new Set(data.contigs.name.map((_, i) => i)),
-    metrics: new Set(data.default_metrics.map((m) => "windows:" + m)),
+    metrics: new Set(data.default_metrics.map((m) => "windows:" + trackOf(m))),
     range: null, // x range, in plot coordinates; null for the selected contigs in full
     yRanges: new Map(), // y range set with the mouse, by panel ("table:metric")
   };
   const DEPTH_RANGE = [0, 6]; // default y range of the relative depth
   const RATIO_RANGE = [0, 3]; // default y range of the female / male depth ratio
   const defaultYRange = (metric) =>
-    metric === "depth_ratio" ? RATIO_RANGE : /^rel_depth_/.test(metric) ? DEPTH_RANGE : null;
+    Object.hasOwn(SEX_TRACKS, metric) ? POSTERIOR_RANGE : metric === "depth_ratio" ? RATIO_RANGE : /^rel_depth_/.test(metric) ? DEPTH_RANGE : null;
   let panelIds = []; // panel of each y axis, in order
 
   // Rows of each table by contig, so that a selection costs its own size only.
@@ -69,72 +123,126 @@
     return [0, contigs.reduce((sum, i) => sum + spanOf(i), 0)];
   }
 
-  // The x positions and hover labels of a table, shared by its panels until the contigs change.
+  // Prepared arrays, kept until the contigs change: a redraw reuses them, and Plotly skips the
+  // arrays it has already seen.
   let coordinateCache = new Map();
 
-  function coordinates(key, pool, contigs, offsets) {
-    const cacheKey = key + ":" + pool;
-    if (coordinateCache.has(cacheKey)) return coordinateCache.get(cacheKey);
-    const table = data[key];
-    const x = [];
-    const text = [];
-    const rows = [];
-    const odd = [];
-    for (const [rank, contig] of contigs.entries()) {
-      const name = plotlyText(data.contigs.name[contig]);
-      for (const row of table.rowsByContig[contig]) {
-        if (pool && table.pool[row] !== pool) continue;
-        rows.push(row);
-        odd.push(rank % 2 === 1);
-        x.push(table.pos[row] + offsets.get(contig));
-        text.push(name + ":" + number.format(table.pos[row]));
-      }
-      // no line between two contigs
-      rows.push(-1);
-      odd.push(false);
-      x.push(null);
-      text.push("");
-    }
-    const result = { x, text, rows, odd };
-    coordinateCache.set(cacheKey, result);
-    return result;
+  function cached(key, make) {
+    if (!coordinateCache.has(key)) coordinateCache.set(key, make());
+    return coordinateCache.get(key);
   }
 
-  function points(key, pool, metric, contigs, offsets) {
-    const { x, text, rows, odd } = coordinates(key, pool, contigs, offsets);
-    const values = data[key].values[metric];
-    // null stays null: a gap, never 0
-    return { x, text, odd, y: rows.map((row) => (row < 0 ? null : values[row])) };
+  // The rows of a table on the selected contigs, with their x, position and contig name. `parity`
+  // keeps every other contig (0 or 1), so that each tone is a trace of one colour: a colour per
+  // point is far slower to draw. A row of -1 ends a contig: no line between two contigs.
+  function coordinates(key, pool, parity, contigs, offsets) {
+    return cached(`${key}:${pool}:${parity}`, () => {
+      const table = data[key];
+      const x = [];
+      const pos = [];
+      const text = [];
+      const rows = [];
+      for (const [rank, contig] of contigs.entries()) {
+        if (parity !== null && rank % 2 !== parity) continue;
+        const name = plotlyText(data.contigs.name[contig]);
+        for (const row of table.rowsByContig[contig]) {
+          if (pool && table.pool[row] !== pool) continue;
+          rows.push(row);
+          x.push(table.pos[row] + offsets.get(contig));
+          pos.push(table.pos[row]);
+          text.push(name);
+        }
+        rows.push(-1);
+        x.push(NaN);
+        pos.push(NaN);
+        text.push("");
+      }
+      return { x: Float64Array.from(x), pos: Float64Array.from(pos), text, rows };
+    });
+  }
+
+  function points(key, pool, parity, metric, contigs, offsets) {
+    const { x, pos, text, rows } = coordinates(key, pool, parity, contigs, offsets);
+    return cached(`${key}:${pool}:${parity}:${metric}`, () => {
+      const values = data[key].values[metric];
+      // a missing value is NaN, which is drawn as a gap, never as 0
+      const y = Float64Array.from(rows, (row) => (row < 0 ? NaN : values[row] ?? NaN));
+      return { x, pos, text, y };
+    });
+  }
+
+  // The points whose value passes `keep`.
+  function subset(values, keep) {
+    const picked = [];
+    for (let i = 0; i < values.y.length; i++) if (keep(values.y[i])) picked.push(i);
+    const take = (array) => Float64Array.from(picked, (i) => array[i]);
+    return { x: take(values.x), pos: take(values.pos), y: take(values.y), text: picked.map((i) => values.text[i]) };
   }
 
   function trace(values, axis, color, name, mode) {
-    // consecutive contigs alternate between two tones, in the marker-only multi-contig view
-    const tones = mode === "markers" ? values.odd.map((o) => (o ? ALTERNATE[color] : color)) : color;
     return {
       type: "scattergl",
       mode,
       x: values.x,
       y: values.y,
       text: values.text,
+      customdata: values.pos,
       name,
       showlegend: Boolean(name),
       yaxis: axis,
       connectgaps: false,
       line: { color, width: 1 },
-      marker: { color: tones, size: mode === "markers" ? 3 : 4 },
-      hovertemplate: "%{text}<br>%{y}<extra>" + (name || "") + "</extra>",
+      marker: { color, size: mode === "markers" ? 3 : 4 },
+      hovertemplate: "%{text}:%{customdata:,}<br>%{y}<extra>" + (name || "") + "</extra>",
     };
+  }
+
+  // The tones of a panel: in the marker-only multi-contig view, consecutive contigs alternate
+  // between two tones of the colour.
+  const tonesOf = (color, mode) =>
+    mode === "markers" ? [[0, color], [1, ALTERNATE[color]]] : [[null, color]];
+
+  // One series of one colour; its legend entry is shown once and hides all its traces.
+  function series(key, pool, metric, axis, color, name, mode, contigs, offsets, seen) {
+    return tonesOf(color, mode).map(([parity, tone]) => {
+      const t = trace(points(key, pool, parity, metric, contigs, offsets), axis, tone, name, mode);
+      if (name) {
+        t.legendgroup = name;
+        t.showlegend = !seen.has(name);
+        seen.add(name);
+      }
+      return t;
+    });
   }
 
   // Female-specific SNPs in excess (positive) in the female colour, male-specific (negative) in
   // the male one, no difference in grey; the line joining the windows stays neutral.
   // `centre` is the value of no difference: 0 for SNP counts, 1 for the depth ratio.
-  function signedTrace(values, axis, mode, centre) {
-    const t = trace(values, axis, COLORS.ink, "", mode);
-    const tone = (color, odd) => (mode === "markers" && odd ? ALTERNATE[color] : color);
-    t.marker.color = values.y.map((y, i) =>
-      tone(y > centre ? COLORS.female : y < centre ? COLORS.male : COLORS.ink, values.odd[i]));
-    return t;
+  const SIGNS = [
+    ["equal", COLORS.ink, (centre) => (y) => y === centre],
+    ["female", COLORS.female, (centre) => (y) => y > centre],
+    ["male", COLORS.male, (centre) => (y) => y < centre],
+  ];
+
+  function signedTraces(metric, axis, mode, centre, contigs, offsets) {
+    const traces = [];
+    if (mode !== "markers") {
+      const line = trace(points("windows", "", null, metric, contigs, offsets), axis, COLORS.ink, "", "lines");
+      line.hoverinfo = "skip";
+      delete line.hovertemplate;
+      traces.push(line);
+    }
+    for (const parity of mode === "markers" ? [0, 1] : [null]) {
+      const values = points("windows", "", parity, metric, contigs, offsets);
+      for (const [sign, color, keep] of SIGNS) {
+        const part = cached(`sign:${parity}:${metric}:${sign}`, () => subset(values, keep(centre)));
+        if (part.y.length === 0) continue;
+        const t = trace(part, axis, parity === 1 ? ALTERNATE[color] : color, "", "markers");
+        t.marker.size = mode === "markers" ? 3 : 4;
+        traces.push(t);
+      }
+    }
+    return traces;
   }
 
   function windowColor(metric) {
@@ -143,25 +251,32 @@
     return COLORS.ink;
   }
 
+  // The XY and ZW posteriors of one model; a system the run did not model has no value.
+  function posteriorTraces(track, axis, contigs, offsets, mode, seen) {
+    return SEX_TRACKS[track].flatMap((column, i) => {
+      if (!data.windows.values[column]) return [];
+      const [name, color] = SEX_SERIES[i];
+      return series("windows", "", column, axis, color, name, mode, contigs, offsets, seen);
+    });
+  }
+
   function tracesOf(key, metric, axis, contigs, offsets, seenPools) {
     if (key === "windows") {
       const mode = contigs.length === 1 ? "lines+markers" : "markers";
-      const values = points(key, "", metric, contigs, offsets);
-      if (metric === "diff_female_male_snps") return [signedTrace(values, axis, mode, 0)];
-      if (metric === "depth_ratio") return [signedTrace(values, axis, mode, 1)];
-      return [trace(values, axis, windowColor(metric), "", mode)];
+      if (Object.hasOwn(SEX_TRACKS, metric)) {
+        return posteriorTraces(metric, axis, contigs, offsets, mode, seenPools);
+      }
+      if (/^diff_female_male_/.test(metric)) return signedTraces(metric, axis, mode, 0, contigs, offsets);
+      if (metric === "depth_ratio") return signedTraces(metric, axis, mode, 1, contigs, offsets);
+      return series(key, "", metric, axis, windowColor(metric), "", mode, contigs, offsets, seenPools);
     }
-    if (key === "snps") {
-      return ["female", "male"].map((pool) => {
+    if (key === "snps" || key === "indels") {
+      return ["female", "male"].flatMap((pool) => {
         const label = pool[0].toUpperCase() + pool.slice(1) + "-specific";
-        const t = trace(points(key, pool, metric, contigs, offsets), axis, COLORS[pool], label, "markers");
-        t.legendgroup = pool;
-        t.showlegend = !seenPools.has(pool);
-        seenPools.add(pool);
-        return t;
+        return series(key, pool, metric, axis, COLORS[pool], label, "markers", contigs, offsets, seenPools);
       });
     }
-    return [trace(points(key, "", metric, contigs, offsets), axis, COLORS.ink, "", "markers")];
+    return series(key, "", metric, axis, COLORS.ink, "", "markers", contigs, offsets, seenPools);
   }
 
   function contigAxis(contigs, offsets) {
@@ -208,11 +323,21 @@
     plot.hidden = Boolean(text);
   }
 
+  let renderFrame = 0; // a redraw waiting for the next frame
+
+  // Draw once for several changes made in a row.
+  function scheduleRender() {
+    if (!renderFrame) renderFrame = requestAnimationFrame(render);
+  }
+
   function render() {
+    cancelAnimationFrame(renderFrame);
+    renderFrame = 0;
+    pendingY.clear(); // the panels are rebuilt from state.yRanges
     const contigs = selected();
     const metrics = [];
     for (const { key, title } of TABLES) {
-      for (const metric of data[key].metrics) {
+      for (const metric of panelMetrics(key)) {
         if (state.metrics.has(key + ":" + metric)) metrics.push({ key, metric, title: title + metric });
       }
     }
@@ -228,7 +353,7 @@
     const traces = [];
     const layout = {
       height: Math.max(metrics.length * PANEL_HEIGHT + 90, 300),
-      margin: { l: 72, r: 16, t: 28, b: 90 },
+      margin: { l: Y_LABELS_WIDTH, r: 16, t: 28, b: 90 },
       hovermode: "closest",
       dragmode: "zoom",
       paper_bgcolor: "#ffffff",
@@ -263,6 +388,13 @@
         anchor: "x",
       };
       traces.push(...tracesOf(panel.key, panel.metric, "y" + suffix, contigs, offsets, seenPools));
+      const threshold = data.summary?.sex_model?.posterior_threshold;
+      if (threshold && Object.hasOwn(SEX_TRACKS, panel.metric)) {
+        layout.shapes.push({
+          type: "line", xref: "paper", x0: 0, x1: 1, yref: "y" + suffix, y0: threshold,
+          y1: threshold, line: { color: "#8a8a8a", width: 1, dash: "dot" },
+        });
+      }
     });
     Plotly.react(plot, traces, layout, {
       responsive: true,
@@ -310,19 +442,32 @@
       return;
     }
     // half a base beyond each end: all of the region's positions, and no others
-    state.range = [start - 0.5, end + 0.5];
-    render();
+    showRange([start - 0.5, end + 0.5]);
   }
 
   function resetRegion() {
-    state.range = null;
-    render();
+    showRange(null);
+  }
+
+  // Move the x axis of the drawn plots to `range` (null: the selected contigs in full). Only the
+  // axis changes, which is far faster than drawing the panels again.
+  function showRange(range) {
+    state.range = range;
+    if (renderFrame || plot.hidden) {
+      render();
+      return;
+    }
+    Plotly.relayout(plot, { "xaxis.range": (range || fullRange(selected())).slice() });
   }
 
   // --- y axes: wheel or drag on the labels of a panel rescales it, a double click resets it ---
 
   const Y_ZOOM = 1.15; // per wheel notch
+  const Y_LABELS_WIDTH = 72; // the left margin of the plots, in pixels
   let yDrag = null;
+  const yHandle = document.createElement("div"); // over the y labels of all panels
+  yHandle.id = "y-handle";
+  yHandle.style.width = Y_LABELS_WIDTH + "px";
 
   // The y axis under the mouse, if the mouse is on its labels.
   function yAxisAt(event) {
@@ -340,19 +485,39 @@
     return null;
   }
 
+  // Axis changes waiting for the next frame: the wheel and a drag send many more events than
+  // the plots can be redrawn.
+  const pendingY = new Map();
+
+  function queueY(n, update) {
+    if (pendingY.size === 0) requestAnimationFrame(applyY);
+    pendingY.set(n, update);
+  }
+
+  function applyY() {
+    const changes = {};
+    for (const [n, update] of pendingY) {
+      for (const [name, value] of Object.entries(update)) {
+        changes["yaxis" + (n === 0 ? "" : n + 1) + "." + name] = value;
+      }
+    }
+    pendingY.clear();
+    if (Object.keys(changes).length) Plotly.relayout(plot, changes);
+  }
+
+  // The range asked for last, which may not be drawn yet.
+  const yRangeOf = (hit) => state.yRanges.get(panelIds[hit.n]) || hit.axis.range;
+
   function setYRange(hit, range) {
     state.yRanges.set(panelIds[hit.n], range);
-    Plotly.relayout(plot, {
-      ["yaxis" + (hit.n === 0 ? "" : hit.n + 1) + ".range"]: range,
-      ["yaxis" + (hit.n === 0 ? "" : hit.n + 1) + ".autorange"]: false,
-    });
+    queueY(hit.n, { range: range.slice(), autorange: false });
   }
 
   function onYWheel(event) {
     const hit = yAxisAt(event);
     if (!hit) return;
     event.preventDefault();
-    const [lo, hi] = hit.axis.range;
+    const [lo, hi] = yRangeOf(hit);
     const at = hi - ((hit.y - hit.axis._offset) / hit.axis._length) * (hi - lo);
     const factor = event.deltaY > 0 ? Y_ZOOM : 1 / Y_ZOOM;
     setYRange(hit, [at + (lo - at) * factor, at + (hi - at) * factor]);
@@ -362,7 +527,7 @@
     const hit = yAxisAt(event);
     if (!hit || event.button !== 0) return;
     event.preventDefault();
-    yDrag = { hit, y: event.clientY, range: hit.axis.range.slice() };
+    yDrag = { hit, y: event.clientY, range: yRangeOf(hit).slice() };
   }
 
   function onYMove(event) {
@@ -376,23 +541,23 @@
     const hit = yAxisAt(event);
     if (!hit) return;
     state.yRanges.delete(panelIds[hit.n]);
-    render();
+    const range = defaultYRange(panelIds[hit.n].slice(panelIds[hit.n].indexOf(":") + 1));
+    queueY(hit.n, range ? { range: range.slice(), autorange: false } : { autorange: true });
   }
 
   function onYHover(event) {
-    plot.style.cursor = !yDrag && !yAxisAt(event) ? "" : "ns-resize";
+    yHandle.style.cursor = !yDrag && !yAxisAt(event) ? "" : "ns-resize";
   }
 
   function onRelayout(event) {
-    if (event["xaxis.range[0]"] !== undefined) {
-      state.range = [event["xaxis.range[0]"], event["xaxis.range[1]"]];
-      syncRegion(selected());
-      followPlot();
-    } else if (event["xaxis.range"]) {
-      state.range = event["xaxis.range"].slice();
-      syncRegion(selected());
-      followPlot();
-    }
+    const range = event["xaxis.range[0]"] !== undefined
+      ? [event["xaxis.range[0]"], event["xaxis.range[1]"]]
+      : event["xaxis.range"]?.slice();
+    if (!range) return;
+    const full = fullRange(selected());
+    state.range = range[0] === full[0] && range[1] === full[1] ? null : range;
+    syncRegion(selected());
+    followPlot();
   }
 
   // --- IGV: the reads of BAM files opened in this browser ---
@@ -881,7 +1046,8 @@
       const contig = data.contigs.name.indexOf(frame.chr);
       if (contig < 0) return; // not an analysed contig: nothing to show in the plots
       igvState.shown = locus;
-      if (state.contigs.size !== 1 || !state.contigs.has(contig)) {
+      const changed = state.contigs.size !== 1 || !state.contigs.has(contig);
+      if (changed) {
         state.contigs = new Set([contig]);
         coordinateCache = new Map();
         contigRows.forEach(({ box }, i) => { box.checked = i === contig; });
@@ -890,8 +1056,12 @@
       // IGV shows at least 40 bp, also beyond the end of a shorter contig
       const start = Math.max(frame.start, data.contigs.start[contig]);
       const end = Math.min(frame.end, data.contigs.end[contig]);
-      state.range = [start + 0.5, end + 0.5];
-      render();
+      if (changed) {
+        state.range = [start + 0.5, end + 0.5];
+        render();
+      } else {
+        showRange([start + 0.5, end + 0.5]);
+      }
     }, 200);
   }
 
@@ -960,14 +1130,19 @@
       pc1_var: "Share of the window's SNP variance on the first PCA axis.",
       avg_het_female: "Female pool unbiased heterozygosity summed over used sites, per callable base.",
       avg_het_male: "Male pool unbiased heterozygosity summed over used sites, per callable base.",
-      pi_female: "Female pool nucleotide diversity per callable base.",
-      pi_male: "Male pool nucleotide diversity per callable base.",
       female_snps: "Sites with an allele at the heterozygous frequency in the female pool and the homozygous one in the male pool.",
       male_snps: "Sites with an allele at the heterozygous frequency in the male pool and the homozygous one in the female pool.",
       prop_female_snps: "Female-specific SNPs over the SNPs used in the window (NA without used sites).",
       prop_male_snps: "Male-specific SNPs over the SNPs used in the window (NA without used sites).",
       ratio_male_female_snps: "Male-specific SNPs divided by female-specific SNPs (NA without female-specific SNPs).",
       diff_female_male_snps: "Female-specific minus male-specific SNPs of the window: 0 no difference, negative male-biased, positive female-biased.",
+      n_indels_used: "VCF indel records with depth in both pools and a difference between them in the window.",
+      female_indels: "Indel records with an allele at the heterozygous frequency in the female pool and the homozygous one in the male pool.",
+      male_indels: "Indel records with an allele at the heterozygous frequency in the male pool and the homozygous one in the female pool.",
+      prop_female_indels: "Female-specific indels over the indels used in the window (NA without used indels).",
+      prop_male_indels: "Male-specific indels over the indels used in the window (NA without used indels).",
+      ratio_male_female_indels: "Male-specific indels divided by female-specific indels (NA without female-specific indels).",
+      diff_female_male_indels: "Female-specific minus male-specific indels of the window: 0 no difference, negative male-biased, positive female-biased.",
       depth_female: "Female pool read depth over the window.",
       depth_male: "Male pool read depth over the window.",
       avg_mapq_female: "Mean mapping quality of the female pool's read bases in the window.",
@@ -981,7 +1156,28 @@
       rel_depth_male: "Male window depth divided by the pool's median window depth.",
       depth_ratio: "Female relative depth / male relative depth: 1 equal depth, above 1 more female depth, below 1 more male depth.",
       depth_ratio_log2: "log2(female relative depth / male relative depth).",
-      sex_linkage_score: "Mean robust z-score of Fst, |depth log2 ratio|, specific-SNP density and |pi difference|; positive when the male pool carries the specific SNPs (XY-like), negative for female (ZW-like).",
+      posterior_frequency: "Posterior of XY (blue) and ZW (orange) linkage from the pool allele frequencies (geometric mean of the site likelihoods, no prior). Without any signal it stays near 1/3, not 0. Gaps: too few sites.",
+      posterior_depth: "Posterior of XY (blue) and ZW (orange) linkage from relative depth: hemizygous or sex-limited depth classes. 0 where depth is the same in both pools, even if linked.",
+      posterior_integrated: "Posterior of XY (blue) and ZW (orange) linkage from allele frequencies and depth together; depth alone where there are too few sites.",
+      n_callable_both: "Unmasked bases with the minimum depth in both pools.",
+      n_sites_model: "Sites of the sex-linkage model in the window.",
+      post_freq_a: "Frequency-model posterior of the autosomal type.",
+      log10_bf_xy: "log10 Bayes factor XY / autosomal, from the geometric mean of the site likelihoods.",
+      log10_bf_zw: "log10 Bayes factor ZW / autosomal, from the geometric mean of the site likelihoods.",
+      d_x: "Diversity on the X, per base callable in both pools.",
+      d_y: "Diversity on the Y, per base callable in both pools.",
+      dxy: "Divergence between X and Y, per base callable in both pools.",
+      d_z: "Diversity on the Z, per base callable in both pools.",
+      d_w: "Diversity on the W, per base callable in both pools.",
+      dzw: "Divergence between Z and W, per base callable in both pools.",
+      post_depth_normal: "Depth posterior: same depth as the genome in both pools.",
+      post_depth_x_hemi: "Depth posterior: X-hemizygous (male depth halved).",
+      post_depth_y_specific: "Depth posterior: male-limited (female depth below 0.1, male above 0.2 of the genome median), as Y-specific sequence.",
+      post_depth_z_hemi: "Depth posterior: Z-hemizygous (female depth halved).",
+      post_depth_w_specific: "Depth posterior: female-limited (male depth below 0.1, female above 0.2 of the genome median), as W-specific sequence.",
+      post_depth_duplicated: "Depth posterior: duplicated or collapsed sequence.",
+      post_depth_outlier: "Depth posterior: none of the expected depth classes.",
+      sex_linkage_score: "Mean robust z-score of Fst, |depth log2 ratio|, specific-SNP density and specific-indel density; positive when the male pool carries the specific SNPs (XY-like), negative for female (ZW-like); with equal counts the depth decides.",
     },
     snps: {
       n_alleles: "Alleles of the site (REF plus ALT).",
@@ -990,8 +1186,16 @@
       mapq_female: "Mean mapping quality of the female pool's reads at the site.",
       mapq_male: "Mean mapping quality of the male pool's reads at the site.",
     },
+    indels: {
+      n_alleles: "Alleles of the record (REF plus ALT).",
+      pool: "Pool the allele is specific to.",
+      ref: "The REF allele of the record.",
+      allele: "The pool-specific allele.",
+      mapq_female: "Mean mapping quality of the female pool's reads at the record's position.",
+      mapq_male: "Mean mapping quality of the male pool's reads at the record's position.",
+    },
     fst_sites: {
-      n_alleles: "Alleles of the site (REF plus ALT).",
+      n_alleles:"Alleles of the site (REF plus ALT).",
       fst: "Fst between the pools at the site, from its allele counts.",
       mapq_female: "Mean mapping quality of the female pool's reads at the site.",
       mapq_male: "Mean mapping quality of the male pool's reads at the site.",
@@ -1022,7 +1226,7 @@
     coordinateCache = new Map();
     contigRows.forEach(({ box }, i) => { box.checked = state.contigs.has(i); });
     updateContigCount();
-    render();
+    scheduleRender();
   }
 
   function updateContigCount() {
@@ -1068,26 +1272,35 @@
     updateContigCount();
   }
 
+  // One foldable, initially open, block per group. data-table names the table of its metrics.
   function buildMetrics() {
     const list = element("metric-list");
     for (const { key, file } of TABLES) {
-      const heading = document.createElement("h3");
-      heading.textContent = file;
-      list.append(heading);
-      if (data[key].n_total === 0) {
-        const note = document.createElement("p");
-        note.className = "note";
-        note.textContent = "No rows in this run.";
-        list.append(note);
-      }
-      for (const metric of data[key].metrics) {
-        const id = key + ":" + metric;
-        const { row } = checkboxRow(metric, state.metrics.has(id), (checked) => {
-          if (checked) state.metrics.add(id);
-          else state.metrics.delete(id);
-          render();
-        }, METRIC_HELP[key] && METRIC_HELP[key][metric]);
-        list.append(row);
+      for (const [title, metrics] of metricGroups(key, file)) {
+        const group = document.createElement("details");
+        group.open = true;
+        group.dataset.table = file.replace(/\.tsv$/, "");
+        const summary = document.createElement("summary");
+        const heading = document.createElement("h3");
+        heading.textContent = title;
+        summary.append(heading);
+        group.append(summary);
+        if (data[key].n_total === 0) {
+          const note = document.createElement("p");
+          note.className = "note";
+          note.textContent = "No rows in this run.";
+          group.append(note);
+        }
+        for (const metric of metrics) {
+          const id = key + ":" + metric;
+          const { row } = checkboxRow(metric, state.metrics.has(id), (checked) => {
+            if (checked) state.metrics.add(id);
+            else state.metrics.delete(id);
+            scheduleRender();
+          }, METRIC_HELP[key] && METRIC_HELP[key][metric]);
+          group.append(row);
+        }
+        list.append(group);
       }
     }
   }
@@ -1097,6 +1310,7 @@
     const how = {
       windows: "evenly spaced rows",
       snps: "evenly spaced rows",
+      indels: "evenly spaced rows",
       fst_sites: "the highest Fst",
     };
     for (const { key, file } of TABLES) {
@@ -1199,6 +1413,38 @@
     return table;
   }
 
+  // Fitted parameters and model comparison of the sex-linkage model.
+  function buildSexModel(root, sex) {
+    if (!sex || !sex.models) return;
+    const names = { m0: "No sex chromosome", xy: "XY", zw: "ZW", both: "XY + ZW (diagnostic)" };
+    const rows = Object.entries(sex.models).map(([key, m]) => [
+      names[key] + (key === sex.selected ? " \u2713" : ""),
+      key === sex.selected ? "Selected model" : "",
+      fmt(m.pi.xy, 4), fmt(m.pi.zw, 4), fmt(m.rho.xy ?? m.rho.zw, 2),
+      fmt(m.delta_bic, 1), fmt(m.thinned_delta_bic, 1),
+    ]);
+    const table = summaryTable(
+      "Sex-linkage model (\u2713 selected)",
+      ["Model", "\u03c0 XY", "\u03c0 ZW", "\u03c1", "\u0394BIC", "\u0394BIC, thinned"],
+      rows
+    );
+    table.id = "sex-model-table";
+    root.appendChild(table);
+    const note = document.createElement("p");
+    note.className = "note";
+    const size = sex.effective_pool_size
+      ? "No pool size given: effective size of " + sex.effective_pool_size + " individuals per pool, estimated from the data. "
+      : "";
+    note.textContent = number.format(sex.n_sites) + " sites, " + sex.likelihood + " likelihood. " + size +
+      "\u0394BIC is relative to no sex chromosome (negative favours the model). Linked sites make it " +
+      "over-confident: compare the thinned value, or run --bootstrap." +
+      (sex.mode === "auto" && sex.selected === "m0"
+        ? " No sex chromosome was selected genome-wide: the window and site posteriors only compare" +
+          " the types with each other, and are weak evidence."
+        : "");
+    root.appendChild(note);
+  }
+
   function buildSummary() {
     const s = data.summary;
     const root = element("summary");
@@ -1218,7 +1464,7 @@
     const k = s.sites;
     const sites = [
       ["VCF records", "Every record of the VCF (in the region), of any kind.", fmt(k.vcf_records)],
-      ["Dropped: indels", "Records with an allele of another length than REF.", fmt(k.indels)],
+      ["Indel records", "Records with an allele of another length than REF: not SNP sites, used only for the pool-specific indels (pool_specific_indels.tsv).", fmt(k.indels)],
       ["Dropped: other records", "Records that are neither SNPs nor indels.", fmt(k.other)],
       ["Multiallelic SNPs", "SNPs with several ALT alleles (dropped by --biallelic-snps).", fmt(k.multiallelic_snps)],
       ["SNP sites kept", "SNP sites left after the filters on the records and the mask.", fmt(k.snps)],
@@ -1232,6 +1478,7 @@
     fst.querySelector("b").textContent = fmt(s.fst, 4);
     fst.title = "1 - sum of the within-pool diversity / sum of the between-pool diversity over all used sites.";
     root.appendChild(fst);
+    buildSexModel(root, s.sex_model);
     const note = document.createElement("p");
     note.className = "note";
     note.textContent =
@@ -1450,10 +1697,13 @@
   setupBar();
   plot.on("plotly_relayout", onRelayout);
   plot.on("plotly_doubleclick", resetRegion);
-  plot.addEventListener("wheel", onYWheel, { passive: false });
-  plot.addEventListener("mousedown", onYDown);
-  plot.addEventListener("dblclick", onYDoubleClick);
-  plot.addEventListener("mousemove", onYHover);
+  // The y labels are handled by a strip of their own: a wheel listener over the whole plot would
+  // make the browser wait for the script before each scroll of the page.
+  plot.appendChild(yHandle);
+  yHandle.addEventListener("wheel", onYWheel, { passive: false });
+  yHandle.addEventListener("mousedown", onYDown);
+  yHandle.addEventListener("dblclick", onYDoubleClick);
+  yHandle.addEventListener("mousemove", onYHover);
   window.addEventListener("mousemove", onYMove);
   window.addEventListener("mouseup", () => (yDrag = null));
   render();

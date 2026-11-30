@@ -16,7 +16,7 @@ I compared pyPSASS with the PSASS C++ source at commit fcbb48d (15 Jan 2021, the
   2. Read filtering.
   - PSASS: filters only on MAPQ. Duplicate, secondary, supplementary and QC-fail reads are all counted, both in depth and in allele counts.
     It uses no base-quality filter.
-  - pyPSASS: excludes those flags from BAM depth (_EXCLUDE_FLAGS). --min-map-quality applies to the BAM depth and MAPQ only, not to the VCF
+  - pyPSASS: excludes those flags from BAM depth (_EXCLUDE_FLAGS). --min-map-quality applies to the BAM depth only, not to the VCF
     AD counts.
 
   3. Bugs in the PSASS pileup (pileup.cpp:process_file):
@@ -99,7 +99,7 @@ I compared pyPSASS with the PSASS C++ source at commit fcbb48d (15 Jan 2021, the
 
   10. Features only one tool has.
   - PSASS only: gene metrics from a GFF (--gff-file), PoPoolation2 sync input, --group-snps.
-  - pyPSASS only: π and heterozygosity per pool, MAPQ, pc1_female, pc1_male and pc1_var, --mask, --region, --biallelic-snps, the QC report,
+  - pyPSASS only: heterozygosity per pool, MAPQ, pc1_female, pc1_male and pc1_var, --mask, --region, --biallelic-snps, the QC report,
     R figures and the dashboard.
 
   Methods
@@ -115,7 +115,7 @@ I compared pyPSASS with the PSASS C++ source at commit fcbb48d (15 Jan 2021, the
   │ Read flags      │ Not filtered (dups etc.        │ Unmapped/secondary/supp/QC-fail/dup excluded    │ Depth higher in PSASS        │
   │                 │ counted)                       │ from depth                                      │                              │
   ├─────────────────┼────────────────────────────────┼─────────────────────────────────────────────────┼──────────────────────────────┤
-  │ MAPQ filter    │ Applied to all counts                    │ BAM depth/MAPQ only, not to AD              │ —                       │
+  │ MAPQ filter    │ Applied to all counts                    │ BAM depth only, not to AD                   │ —                       │
   ├────────────────┼──────────────────────────────────────────┼─────────────────────────────────────────────┼─────────────────────────┤
   │ Base quality   │ None                                     │ None for depth; caller's own for AD         │ —                       │
   ├────────────────┼──────────────────────────────────────────┼─────────────────────────────────────────────┼─────────────────────────┤
@@ -176,7 +176,7 @@ I compared pyPSASS with the PSASS C++ source at commit fcbb48d (15 Jan 2021, the
   ├──────────────────────────┼─────────────────┼───────────────────────────┼─────────────────────────────────┤
   │ --min-fst                │ 0.1             │ 0.1                       │ > vs >=; different per-site FST │
   ├──────────────────────────┼─────────────────┼───────────────────────────┼─────────────────────────────────┤
-  │ --min-map-quality        │ 0 (pileup)      │ 0                         │ Different scope                 │
+  │ --min-map-quality        │ 0 (pileup)      │ 20                        │ Different scope                 │
   ├──────────────────────────┼─────────────────┼───────────────────────────┼─────────────────────────────────┤
   │ --group-snps             │ off             │ not available             │ —                               │
   ├──────────────────────────┼─────────────────┼───────────────────────────┼─────────────────────────────────┤
@@ -191,8 +191,6 @@ I compared pyPSASS with the PSASS C++ source at commit fcbb48d (15 Jan 2021, the
      like bugs, not intended methods.
   3. Comparing outputs with PSASS: align the windows first (PSASS Position + 1 = your pos), and use relative depth, not the depth ratio.
 
-  The comparison script is at /tmp/claude-138514/-workspaces-pyPSASS/dbecc6cc-cd13-4bf9-855f-e42b7690e64f/scratchpad/cmp_fst.py. I can also
-  publish this report as a shareable page.
   
   
   
@@ -204,7 +202,7 @@ I compared pyPSASS with the PSASS C++ source at commit fcbb48d (15 Jan 2021, the
   Summary: the workflow fixes one PSASS problem from my previous report by physically removing duplicates. But it changes the analysis
   settings away from PSASS's own defaults, and one of its presets can't call any pool-specific SNPs. Your pipeline reads data more strictly
   than the workflow (MAPQ ≥ 20, base quality ≥ 20). pyPSASS loses about 20% of the VCF records, though, because freebayes merges nearby
-  variants into complex records that pyPSASS drops.
+  variants into complex records that pyPSASS leaves out of its SNP statistics.
 
   Pipeline steps
 
@@ -226,7 +224,7 @@ I compared pyPSASS with the PSASS C++ source at commit fcbb48d (15 Jan 2021, the
   │ Allele counts    │ base, no base-quality filter  │ 20, alternate allele needs ≥ 2 reads and ≥ 5%, at most 4    │ below            │
   │                  │                               │ alleles                                                     │                  │
   ├──────────────────┼───────────────────────────────┼─────────────────────────────────────────────────────────────┼──────────────────┤
-  │ Depth            │ Same pileup (MAPQ ≥ 0)        │ BAM depth, --min-map-quality 0 by default                   │ See 2 below      │
+  │ Depth            │ Same pileup (MAPQ ≥ 0)        │ BAM depth, --min-map-quality 20 by default                  │ See 2 below      │
   ├──────────────────┼───────────────────────────────┼─────────────────────────────────────────────────────────────┼──────────────────┤
   │ Callability /    │ None                          │ BED files exist in data/ (pyPSASS reads none unless given   │ —                │
   │ mappability      │                               │ as --mask)                                                  │                  │
@@ -257,7 +255,7 @@ I compared pyPSASS with the PSASS C++ source at commit fcbb48d (15 Jan 2021, the
   ├───────────────────┼──────────────────────┼──────────────────┼────────────────────┼───────────────────────┼─────────────────────────┤
   │ Min depth         │ 10                   │ 10               │ 10                 │ 10                    │ 10                      │
   ├───────────────────┼──────────────────────┼──────────────────┼────────────────────┼───────────────────────┼─────────────────────────┤
-  │ Min MAPQ          │ 0                    │ 0                │ 0                  │ 0                     │ 0 (BAM), 20 (freebayes) │
+  │ Min MAPQ          │ 0                    │ 0                │ 0                  │ 0                     │ 20 (BAM and freebayes)  │
   └───────────────────┴──────────────────────┴──────────────────┴────────────────────┴───────────────────────┴─────────────────────────┘
 
   pyPSASS matches the PSASS binary's defaults, but most published PSASS results come from this workflow. With its 50 kb / 1 kb presets,
@@ -272,20 +270,18 @@ I compared pyPSASS with the PSASS C++ source at commit fcbb48d (15 Jan 2021, the
   2. MAPQ and base quality.
   - Workflow: -q 0, so reads that map to several places (MAPQ 0 from bwa) count towards both allele counts and depth, and no base-quality
     filter is applied.
-  - pyPSASS: allele counts are MAPQ ≥ 20 and base quality ≥ 20 (set by freebayes), but BAM depth uses MAPQ ≥ 0 by default. So within one
-    pyPSASS run:
-    - Depth and relative depth include multi-mapping reads, but AD doesn't.
-    - In pi_female/pi_male, the bases counted as callable (the denominator) use MAPQ ≥ 0, while the heterozygosity (the numerator) comes
-      from MAPQ ≥ 20 counts. π is biased slightly downward in repeats.
-  - --min-map-quality 20 would make the two consistent. It is also closer to the workflow's effect after rmdup, but stricter than its
-    MAPQ 0.
+  - pyPSASS: allele counts are MAPQ ≥ 20 and base quality ≥ 20 (set by freebayes), and BAM depth uses MAPQ ≥ 20 by default, so depth and
+    allele counts leave out the same low-MAPQ reads. The callable bases (the denominator of avg_het_female/avg_het_male) still count all
+    reads, as do the MAPQ and multi-mapping columns, so heterozygosity is biased slightly downward in repeats.
+  - This is closer to the workflow's effect after rmdup, but stricter than its MAPQ 0.
 
   3. Sites lost to freebayes haplotype calling. Record types in data-test:
   - SNP: 41,512 (68.5%)
   - Complex or MNP: about 12,200 (20%)
   - Indel: about 6,300 (10%)
 
-  pyPSASS drops any record that isn't a pure SNP, so the SNPs inside complex and MNP records are lost. PSASS sees each of those bases in
+  pyPSASS only counts pure SNP records as SNPs (indel records, including complex ones whose length changes, only enter its pool-specific
+  indels), so the SNPs inside complex and MNP records are lost. PSASS sees each of those bases in
   its pileup. This probably lowers pyPSASS's pool-specific SNP counts in variable regions compared with the workflow. Splitting those
   records into SNPs before pyPSASS (bcftools norm -a or vcfallelicprimitives -kg) would recover them. Check that AD is split correctly
   afterwards.
@@ -309,7 +305,7 @@ I compared pyPSASS with the PSASS C++ source at commit fcbb48d (15 Jan 2021, the
 
   1. To compare with workflow output, run pyPSASS with --window-size 50000 --output-resolution 1000. Expect higher SNP counts until it has
      a --group-snps-like option.
-  2. Use --min-map-quality 20 so depth and π use the same reads as freebayes.
+  2. Keep the default --min-map-quality 20, so depth uses the same MAPQ threshold as freebayes.
   3. Split complex and MNP records into SNPs before pyPSASS to get back the ~20% of records it drops.
   4. Use callability/hap1.non_callable.bed as --mask if you want callability filtering. mappable.bed lists regions to keep, so it would
      need to be inverted first (bedtools complement) to work as a mask.

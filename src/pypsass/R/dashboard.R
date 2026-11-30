@@ -1,7 +1,8 @@
 # Interactive dashboard of a pypsass run: one HTML file with its data, needing no server or internet.
 #
-# Usage: Rscript dashboard.R windows.tsv pool_specific_snps.tsv fst_sites.tsv contigs.tsv output.html
-#        n_windows n_snps n_fst assets_dir [igv=igv.json] [summary=summary.json]
+# Usage: Rscript dashboard.R windows.tsv pool_specific_snps.tsv pool_specific_indels.tsv fst_sites.tsv
+#        contigs.tsv output.html n_windows n_snps n_indels n_fst assets_dir [igv=igv.json]
+#        [summary=summary.json]
 # The tables hold the rows to show; n_* are the rows of the full tables, which the page states.
 # contigs.tsv has the analysed contigs in display order: contig, start, end (0-based, half-open).
 # dashboard.js and dashboard.css, in assets_dir, are inlined with plotly.js. With igv.json (contig
@@ -9,7 +10,11 @@
 # assets_dir, is inlined too. The output only appears once complete.
 
 COORDINATES = c("contig", "start", "end", "pos")
-DEFAULT_METRICS = c("fst", "pc1_female", "pc1_male", "female_snps", "male_snps", "diff_female_male_snps", "depth_ratio", "sex_linkage_score")
+# a small set: every panel draws all its points, so each one makes the page slower
+DEFAULT_METRICS = c("fst", "diff_female_male_snps", "depth_ratio", "sex_linkage_score",
+                    "post_joint_xy", "post_joint_zw")
+# window columns holding words: not metrics
+TEXT_COLUMNS = c("depth_class", "sex_call")
 SNP_METRICS = c("mapq_female", "mapq_male")
 FST_METRICS = c("fst", "mapq_female", "mapq_male")
 
@@ -46,28 +51,29 @@ encode_table = function(rows, name, contigs, metrics, total, extra = list()) {
 read_text = function(path) readChar(path, file.size(path), useBytes = TRUE)
 
 main = function(args) {
-  if (length(args) < 9) {
-    stop("usage: dashboard.R windows.tsv snps.tsv fst.tsv contigs.tsv output.html n_windows ",
-         "n_snps n_fst assets_dir [igv=igv.json] [summary=summary.json]")
+  if (length(args) < 11) {
+    stop("usage: dashboard.R windows.tsv snps.tsv indels.tsv fst.tsv contigs.tsv output.html ",
+         "n_windows n_snps n_indels n_fst assets_dir [igv=igv.json] [summary=summary.json]")
   }
-  extra = if (length(args) > 9) args[10:length(args)] else character()
+  extra = if (length(args) > 11) args[12:length(args)] else character()
   extra_file = function(name) {
     prefix = paste0(name, "=")
     found = extra[startsWith(extra, prefix)]
     if (length(found)) substring(found[1], nchar(prefix) + 1) else NULL
   }
-  windows = read_table(args[1], "contig")
+  windows = read_table(args[1], c("contig", TEXT_COLUMNS))
   snps = read_table(args[2], c("contig", "pool", "allele"))
-  fst = read_table(args[3], "contig")
-  contigs = read_table(args[4], "contig")
-  output = args[5]
-  totals = as.integer(args[6:8]) # exact: decimal numbers are rounded in the JSON
-  assets = args[9]
+  indels = read_table(args[3], c("contig", "pool", "ref", "allele"))
+  fst = read_table(args[4], "contig")
+  contigs = read_table(args[5], "contig")
+  output = args[6]
+  totals = as.integer(args[7:10]) # exact: decimal numbers are rounded in the JSON
+  assets = args[11]
   igv_file = extra_file("igv")
   igv = if (!is.null(igv_file)) jsonlite::read_json(igv_file, simplifyVector = TRUE) else NULL
   summary_file = extra_file("summary")
 
-  window_metrics = setdiff(names(windows), COORDINATES)
+  window_metrics = setdiff(names(windows), c(COORDINATES, TEXT_COLUMNS))
   data = list(
     contigs = list(
       name = contigs$contig,
@@ -79,8 +85,11 @@ main = function(args) {
     snps = encode_table(snps, "pool_specific_snps.tsv", contigs$contig,
                         intersect(SNP_METRICS, names(snps)), totals[2],
                         extra = list(pool = "pool")),
+    indels = encode_table(indels, "pool_specific_indels.tsv", contigs$contig,
+                          intersect(SNP_METRICS, names(indels)), totals[3],
+                          extra = list(pool = "pool")),
     fst_sites = encode_table(fst, "fst_sites.tsv", contigs$contig,
-                             intersect(FST_METRICS, names(fst)), totals[3])
+                             intersect(FST_METRICS, names(fst)), totals[4])
   )
   if (!is.null(igv)) {
     data$igv = list(

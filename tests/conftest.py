@@ -111,3 +111,22 @@ def three_alt_vcf(tmp_path: Path) -> Path:
     p = tmp_path / "many.vcf"
     p.write_text(THREE_ALT_VCF)
     return p
+
+
+# POOL_VCF with indel records. Specific alleles: REF at chr1:6 (female), G at chr1:14 (male), REF at
+# chr1:24 (female, 4 ALT alleles) and REF at chr2:10 (male). chr1:33 has no difference between the
+# pools and chr1:36 is below the minimum depth in the female pool.
+INDEL_RECORDS = """chr1\t6\t.\tA\tAT\t.\t.\t.\tAD\t10,10\t20,0
+chr1\t14\t.\tGCC\tG\t.\t.\t.\tAD\t0,20\t10,10
+chr1\t24\t.\tT\tTAA,TA,TAAA,TAAAA\t.\t.\t.\tAD\t10,0,0,0,10\t20,0,0,0,0
+chr1\t33\t.\tCA\tC\t.\t.\t.\tAD\t20,0\t20,0
+chr1\t36\t.\tAAT\tA\t.\t.\t.\tAD\t2,2\t10,10
+chr2\t10\t.\tG\tGT\t.\t.\t.\tAD\t20,0\t10,10
+"""
+
+
+@pytest.fixture
+def indel_vcf(tmp_path: Path) -> Path:
+    p = tmp_path / "indels.vcf"
+    p.write_text(POOL_VCF + INDEL_RECORDS)
+    return p

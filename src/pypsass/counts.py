@@ -41,6 +41,9 @@ class ContigCounts:
     alleles: column 0 is REF and column k the k-th ALT allele, in VCF (``AD``) order.
     Columns beyond a site's own number of alleles are 0. ``alt`` holds the ALT alleles of
     each site, comma-separated (``.`` if none).
+
+    The sites are the SNPs. ``indels`` holds the counts of the indel records the same way; it
+    is independent of the SNP sites, so selecting sites leaves it whole.
     """
 
     contig: str
@@ -50,6 +53,7 @@ class ContigCounts:
     female: np.ndarray  # shape (n, K)
     male: np.ndarray  # shape (n, K)
     kinds: RecordKinds | None = None  # all the VCF records of the contig, before any filter
+    indels: ContigCounts | None = None  # the indel records of the contig
 
     def __post_init__(self) -> None:
         n = len(self.pos)
@@ -59,10 +63,12 @@ class ContigCounts:
             raise ValueError("count arrays must have the same shape (n_sites, n_alleles)")
 
     def without_masked(self, masked_sites: Callable[[np.ndarray], np.ndarray]) -> ContigCounts:
-        """Drop the sites, and the records, for which ``masked_sites(0-based positions)`` is true."""
+        """Drop the sites, indels and records where ``masked_sites(0-based positions)`` is true."""
         out = self.subset(~masked_sites(self.pos - 1))
         if self.kinds is not None:
             out.kinds = self.kinds.subset(~masked_sites(self.kinds.pos - 1))
+        if self.indels is not None:
+            out.indels = self.indels.without_masked(masked_sites)
         return out
 
     def alleles(self) -> np.ndarray:
@@ -90,6 +96,7 @@ class ContigCounts:
             self.female[keep],
             self.male[keep],
             self.kinds,
+            self.indels,
         )
 
     @property

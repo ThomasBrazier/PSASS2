@@ -12,6 +12,7 @@ dependencies:
   - pysam
   - scikit-allel
   - scikit-learn
+  - scipy
   - tqdm
   - r-base
   - r-ggplot2

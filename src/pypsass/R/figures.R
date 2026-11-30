@@ -25,7 +25,6 @@ MAX_RATIO = 3 # depth ratios (F/M, natural scale) are squished to 0 - this value
 
 FST_LABEL = expression(F[ST])
 RATIO_LABEL = "Depth ratio (F/M)"
-PI_LABEL = expression("Nucleotide diversity" ~ (pi))
 DISPLAY_NOTE = paste0("FST clipped to 0-1 for display; depth ratio limited to 0-", MAX_RATIO,
                        ".")
 
@@ -56,6 +55,7 @@ save_figure = function(plot, stem, height_mm) {
 prepare_windows = function(windows, contigs) {
   windows$contig = as.character(windows$contig)
   windows$diff_snps = windows$female_snps - windows$male_snps
+  windows$diff_indels = windows$female_indels - windows$male_indels
   windows$fst_plot = pmin(pmax(windows$fst, 0), 1)
   windows$ratio_plot = pmin(pmax(windows$depth_ratio, 0), MAX_RATIO)
   windows[windows$contig %in% contigs$contig, ]
@@ -127,8 +127,9 @@ ratio_scale = function() {
   scale_y_continuous(limits = c(0, MAX_RATIO), expand = expansion(mult = 0.05))
 }
 
-# Female-minus-male SNPs: female colour above 0, male colour below, neutral at 0.
+# Female-minus-male SNPs or indels: female colour above 0, male colour below, neutral at 0.
 SIGN_LABEL = "Female - male SNPs"
+INDEL_SIGN_LABEL = "Female - male indels"
 
 sign_palette = function() {
   c(female_dark = FEMALE[["dark"]], female_light = FEMALE[["light"]],
@@ -146,14 +147,14 @@ diff_scale = function(values) {
   scale_y_continuous(limits = c(-limit, limit), expand = expansion(mult = 0.05))
 }
 
-diff_panel = function(data, layout, show_x) {
-  data$sign_shade = sign_colour(data$diff_snps, data$shade)
-  ggplot(data, aes(x = .data$x, y = .data$diff_snps, colour = .data$sign_shade)) +
+diff_panel = function(data, column, label, layout, show_x) {
+  data$sign_shade = sign_colour(data[[column]], data$shade)
+  ggplot(data, aes(x = .data$x, y = .data[[column]], colour = .data$sign_shade)) +
     geom_point(size = 0.25, stroke = 0, alpha = 0.8, shape = 16, na.rm = TRUE) +
     scale_colour_manual(values = sign_palette()) +
-    diff_scale(data$diff_snps) +
+    diff_scale(data[[column]]) +
     genome_x_scale(layout, show_x) +
-    labs(y = SIGN_LABEL) +
+    labs(y = label) +
     theme_pypsass() +
     theme(
       axis.text.x = if (show_x) element_text(angle = 45, hjust = 1) else element_blank(),
@@ -162,20 +163,25 @@ diff_panel = function(data, layout, show_x) {
     ratio_guide()
 }
 
-diff_contig_panel = function(data, x_name) {
-  ggplot(data, aes(x = .data$x, y = .data$diff_snps)) +
+diff_contig_panel = function(data, column, label, x_name) {
+  data$sign = sign_colour(data[[column]])
+  ggplot(data, aes(x = .data$x, y = .data[[column]])) +
     geom_line(colour = NEUTRAL[["light"]], linewidth = 0.3, na.rm = TRUE) +
     geom_point(aes(colour = .data$sign), size = 0.35, stroke = 0, shape = 16, na.rm = TRUE) +
     scale_colour_manual(values = sign_palette()) +
-    diff_scale(data$diff_snps) +
+    diff_scale(data[[column]]) +
     scale_x_continuous(expand = expansion(mult = 0.01)) +
-    labs(x = x_name, y = SIGN_LABEL) +
+    labs(x = x_name, y = label) +
     theme_pypsass() +
     ratio_guide()
 }
 
 max_snps = function(data) {
   suppressWarnings(max(data$male_snps, data$female_snps, na.rm = TRUE))
+}
+
+max_indels = function(data) {
+  suppressWarnings(max(data$male_indels, data$female_indels, na.rm = TRUE))
 }
 
 ratio_guide = function() geom_hline(yintercept = 0, colour = GUIDE, linewidth = 0.25)
@@ -221,15 +227,19 @@ stack_panels = function(panels, heights, caption = NULL) {
 
 manhattan_figure = function(data, layout) {
   snps = snp_scale(max_snps(data))
+  indels = snp_scale(max_indels(data))
   stack_panels(
     list(
       genome_panel(data, "male_snps", "Male SNPs", MALE, snps, layout, FALSE),
       genome_panel(data, "female_snps", "Female SNPs", FEMALE, snps, layout, FALSE),
-      diff_panel(data, layout, FALSE),
+      diff_panel(data, "diff_snps", SIGN_LABEL, layout, FALSE),
+      genome_panel(data, "male_indels", "Male indels", MALE, indels, layout, FALSE),
+      genome_panel(data, "female_indels", "Female indels", FEMALE, indels, layout, FALSE),
+      diff_panel(data, "diff_indels", INDEL_SIGN_LABEL, layout, FALSE),
       genome_panel(data, "fst_plot", FST_LABEL, NEUTRAL, fst_scale(), layout, FALSE),
       depth_panel(data, layout, TRUE)
     ),
-    c(1, 1, 1, 1, 1.25),
+    c(1, 1, 1, 1, 1, 1, 1, 1.25),
     DISPLAY_NOTE
   )
 }
@@ -250,7 +260,7 @@ contig_figure = function(data, contig) {
   data$x = data$pos / unit
   x_name = paste0(contig, " position (", if (unit == 1e3) "kb" else "Mb", ")")
   snps = snp_scale(max_snps(data))
-  data$sign = sign_colour(data$diff_snps)
+  indels = snp_scale(max_indels(data))
   no_x = theme(axis.title.x = element_blank(), axis.text.x = element_blank(),
                 axis.ticks.x = element_blank())
   stack_panels(
@@ -258,11 +268,15 @@ contig_figure = function(data, contig) {
       contig_panel(data, "male_snps", "Male SNPs", MALE[["dark"]], snps, x_name) + no_x,
       contig_panel(data, "female_snps", "Female SNPs", FEMALE[["dark"]], snps, x_name) +
         no_x,
-      diff_contig_panel(data, x_name) + no_x,
+      diff_contig_panel(data, "diff_snps", SIGN_LABEL, x_name) + no_x,
+      contig_panel(data, "male_indels", "Male indels", MALE[["dark"]], indels, x_name) + no_x,
+      contig_panel(data, "female_indels", "Female indels", FEMALE[["dark"]], indels, x_name) +
+        no_x,
+      diff_contig_panel(data, "diff_indels", INDEL_SIGN_LABEL, x_name) + no_x,
       contig_panel(data, "fst_plot", FST_LABEL, NEUTRAL[["dark"]], fst_scale(), x_name) + no_x,
       depth_contig_panel(data, x_name)
     ),
-    c(1, 1, 1, 1, 1.1),
+    c(1, 1, 1, 1, 1, 1, 1, 1.1),
     DISPLAY_NOTE
   )
 }
@@ -291,14 +305,9 @@ diversity_panel = function(data, columns, label, layout, show_x) {
 }
 
 diversity_figure = function(data, layout) {
-  stack_panels(
-    list(
-      diversity_panel(data, c(female = "pi_female", male = "pi_male"), PI_LABEL, layout, FALSE),
-      diversity_panel(data, c(female = "avg_het_female", male = "avg_het_male"),
-                      "Mean heterozygosity", layout, TRUE)
-    ),
-    c(1, 1.2)
-  ) + plot_layout(guides = "collect") & theme(legend.position = "bottom")
+  diversity_panel(data, c(female = "avg_het_female", male = "avg_het_male"),
+                  "Mean heterozygosity", layout, TRUE) +
+    theme(legend.position = "bottom")
 }
 
 # --- circular plot (sgtr) ---
@@ -333,6 +342,9 @@ circos_data = function(windows, layout) {
     Snps_females = windows$female_snps,
     Snps_males = windows$male_snps,
     Snps_diff = windows$diff_female_male_snps,
+    Indels_females = windows$female_indels,
+    Indels_males = windows$male_indels,
+    Indels_diff = windows$diff_female_male_indels,
     Depth_ratio = windows$ratio_plot
   )
 }
@@ -352,17 +364,28 @@ sign_circos_colour = circos_colour_by_sign(0, FEMALE[["dark"]], MALE[["dark"]], 
 depth_circos_colour = circos_colour_by_sign(1, FEMALE[["dark"]], MALE[["dark"]], NEUTRAL[["dark"]])
 
 circos_tracks = function(data) {
-  snps = c(0, max(1, suppressWarnings(max(data$Snps_females, data$Snps_males, na.rm = TRUE))))
-  diff_limit = suppressWarnings(max(abs(data$Snps_diff), na.rm = TRUE))
-  if (!is.finite(diff_limit) || diff_limit == 0) diff_limit = 1
+  count_limits = function(female, male) c(0, max(1, suppressWarnings(max(female, male, na.rm = TRUE))))
+  diff_limits = function(diff) {
+    limit = suppressWarnings(max(abs(diff), na.rm = TRUE))
+    if (!is.finite(limit) || limit == 0) limit = 1
+    c(-limit, limit)
+  }
+  snps = count_limits(data$Snps_females, data$Snps_males)
+  indels = count_limits(data$Indels_females, data$Indels_males)
   list(
     sgtr::single_metric_track("Fst", label = "Fst", colors = NEUTRAL[["dark"]], ylim = c(0, 1)),
-    sgtr::single_metric_track("Snps_females", label = "F SNPs", colors = FEMALE[["dark"]],
+    sgtr::single_metric_track("Snps_females", label = "F\nSNPs", colors = FEMALE[["dark"]],
                               ylim = snps),
-    sgtr::single_metric_track("Snps_males", label = "M SNPs", colors = MALE[["dark"]], ylim = snps),
-    sgtr::single_metric_track("Snps_diff", label = "F - M SNPs", colors = sign_circos_colour,
-                              ylim = c(-diff_limit, diff_limit)),
-    sgtr::single_metric_track("Depth_ratio", label = "Depth ratio", colors = depth_circos_colour,
+    sgtr::single_metric_track("Snps_males", label = "M\nSNPs", colors = MALE[["dark"]], ylim = snps),
+    sgtr::single_metric_track("Snps_diff", label = "F-M\nSNPs", colors = sign_circos_colour,
+                              ylim = diff_limits(data$Snps_diff)),
+    sgtr::single_metric_track("Indels_females", label = "F\nindel", colors = FEMALE[["dark"]],
+                              ylim = indels),
+    sgtr::single_metric_track("Indels_males", label = "M\nindel", colors = MALE[["dark"]],
+                              ylim = indels),
+    sgtr::single_metric_track("Indels_diff", label = "F-M\nindel", colors = sign_circos_colour,
+                              ylim = diff_limits(data$Indels_diff)),
+    sgtr::single_metric_track("Depth_ratio", label = "Depth\nratio", colors = depth_circos_colour,
                               ylim = c(0, MAX_RATIO))
   )
 }
@@ -374,7 +397,7 @@ circos_figure = function(data) {
   list(
     data = data,
     tracks = circos_tracks(data),
-    draw = function(tracks, output_file, size_mm = 180, res = 300, pointsize = 4,
+    draw = function(tracks, output_file, size_mm = 240, res = 300, pointsize = 4,
                     point_size = 0.15) {
       table_file = tempfile(fileext = ".tsv")
       map_file = tempfile(fileext = ".tsv")
@@ -544,6 +567,48 @@ read_table = function(path) {
   table
 }
 
+# Sex-linkage model: XY in the male colour, ZW in the female one.
+sex_series_panel = function(data, columns, label, y_scale, layout, show_x) {
+  long = rbind(
+    data.frame(x = data$x, y = data[[columns[1]]], system = rep("XY", nrow(data))),
+    data.frame(x = data$x, y = data[[columns[2]]], system = rep("ZW", nrow(data)))
+  )
+  long$y = as.numeric(long$y)
+  ggplot(long, aes(x = .data$x, y = .data$y, colour = .data$system)) +
+    geom_point(size = 0.7, stroke = 0, alpha = 0.8, shape = 16, na.rm = TRUE) +
+    scale_colour_manual(values = c(XY = MALE[["dark"]], ZW = FEMALE[["dark"]]), name = NULL) +
+    guides(colour = guide_legend(override.aes = list(size = 2, alpha = 1))) +
+    y_scale +
+    genome_x_scale(layout, show_x) +
+    labs(y = label) +
+    theme_pypsass() +
+    theme(
+      legend.position = "top",
+      axis.text.x = if (show_x) element_text(angle = 45, hjust = 1) else element_blank(),
+      axis.ticks.x = if (show_x) element_line(linewidth = 0.3) else element_blank()
+    )
+}
+
+posterior_figure = function(genome, layout) {
+  scale = function() scale_y_continuous(limits = c(0, 1), expand = expansion(mult = 0.03))
+  sets = list(
+    list(c("post_freq_xy", "post_freq_zw"), "P, allele frequencies"),
+    list(c("post_depth_xy", "post_depth_zw"), "P, depth"),
+    list(c("post_joint_xy", "post_joint_zw"), "P, integrated")
+  )
+  panels = lapply(seq_along(sets), function(i) {
+    sex_series_panel(genome, sets[[i]][[1]], sets[[i]][[2]], scale(), layout, i == length(sets))
+  })
+  wrap_plots(panels, ncol = 1, guides = "collect") + plot_annotation(tag_levels = "A") &
+    theme(legend.position = "top")
+}
+
+divergence_figure = function(genome, layout) {
+  sex_series_panel(genome, c("dxy", "dzw"), "Divergence between gametologs (per bp)",
+                   scale_y_continuous(expand = expansion(mult = 0.05)), layout, TRUE) +
+    labs(caption = "Meaningful in windows called sex-linked only.")
+}
+
 main = function(args) {
   if (!length(args) %in% c(5, 6)) {
     stop("usage: figures.R windows.tsv contigs.tsv figure_dir top_contigs circular(0|1) [summary.json]")
@@ -558,15 +623,21 @@ main = function(args) {
   layout = genome_layout(contigs)
   windows = prepare_windows(windows, contigs)
   genome = add_genome_coordinates(windows, layout)
-  drawn = genome[, c("contig", "x", "shade", "male_snps", "female_snps", "diff_snps", "fst_plot", "ratio_plot",
-                      "pi_female", "pi_male", "avg_het_female", "avg_het_male")]
+  tracks = c("male_snps", "female_snps", "diff_snps", "male_indels", "female_indels", "diff_indels",
+             "fst_plot", "ratio_plot")
+  drawn = genome[, c("contig", "x", "shade", tracks, "avg_het_female", "avg_het_male")]
 
-  manhattan = drawn[, c("x", "shade", "male_snps", "female_snps", "diff_snps", "fst_plot",
-                         "ratio_plot")]
-  save_figure(manhattan_figure(manhattan, layout), file.path(figure_dir, "manhattan"), 200)
-  diversity = drawn[, c("x", "pi_female", "pi_male", "avg_het_female", "avg_het_male")]
-  save_figure(diversity_figure(diversity, layout), file.path(figure_dir, "diversity"), 125)
+  manhattan = drawn[, c("x", "shade", tracks)]
+  save_figure(manhattan_figure(manhattan, layout), file.path(figure_dir, "manhattan"), 300)
+  diversity = drawn[, c("x", "avg_het_female", "avg_het_male")]
+  save_figure(diversity_figure(diversity, layout), file.path(figure_dir, "diversity"), 70)
   if (circular) save_circos(windows, layout, file.path(figure_dir, "circos"))
+  if (!is.null(genome$post_freq_xy)) {
+    save_figure(posterior_figure(genome, layout), file.path(figure_dir, "sex_posteriors"), 150)
+    if (any(!is.na(c(genome$dxy, genome$dzw)))) {
+      save_figure(divergence_figure(genome, layout), file.path(figure_dir, "sex_divergence"), 70)
+    }
+  }
 
   if (length(args) == 6) {
     summary = jsonlite::read_json(args[6], simplifyVector = TRUE)
@@ -592,9 +663,8 @@ main = function(args) {
     dir.create(contig_dir, showWarnings = FALSE)
     stems = file.path(contig_dir, contig_file_names(selected))
     for (i in seq_along(selected)) {
-      own = windows[windows$contig == selected[i],
-                     c("start", "end", "pos", "male_snps", "female_snps", "diff_snps", "fst_plot", "ratio_plot")]
-      save_figure(contig_figure(own, selected[i]), stems[i], 175)
+      own = windows[windows$contig == selected[i], c("start", "end", "pos", tracks)]
+      save_figure(contig_figure(own, selected[i]), stems[i], 265)
     }
   }
 }

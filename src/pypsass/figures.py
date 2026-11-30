@@ -171,6 +171,7 @@ def _cap_table(
 def render_dashboard(
     windows_tsv: Path,
     snps_tsv: Path,
+    indels_tsv: Path,
     fst_tsv: Path,
     bounds: Mapping[str, tuple[int, int]],
     output: Path,
@@ -192,6 +193,7 @@ def render_dashboard(
         _write_contigs(contigs_tsv, bounds)
         windows, n_windows = _cap_table(windows_tsv, directory, max_windows)
         snps, n_snps = _cap_table(snps_tsv, directory, max_rows)
+        indels, n_indels = _cap_table(indels_tsv, directory, max_rows)
         fst, n_fst = _cap_table(fst_tsv, directory, max_rows, by="fst")
         # optional trailing arguments, each a "name=path" pair read by dashboard.R
         extra_args = []
@@ -208,11 +210,13 @@ def render_dashboard(
                 str(_DASHBOARD_SCRIPT),
                 str(windows),
                 str(snps),
+                str(indels),
                 str(fst),
                 str(contigs_tsv),
                 str(output),
                 str(n_windows),
                 str(n_snps),
+                str(n_indels),
                 str(n_fst),
                 str(_DASHBOARD_SCRIPT.parent),
                 *extra_args,

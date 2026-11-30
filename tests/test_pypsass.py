@@ -178,20 +178,6 @@ def test_window_frame(pool_vcf):
     assert row.avg_het_male == pytest.approx((20 / 19) / 40)
 
 
-def test_window_nucleotide_diversity(pool_vcf):
-    t = next(t for t in read_vcf_counts(pool_vcf, "F", "M") if t.contig == "chr1")
-    s = site_stats(t, Params())
-    depth_f = np.full(50, 20)
-    depth_f[40:] = 0  # 40 callable bases
-    depth_m = np.full(50, 20)
-    depth_m[11] = 0  # the site at pos 12 is not callable, 49 callable bases
-    row = window_frame("chr1", 0, 50, s, depth_f, depth_m, SMALL).iloc[0]
-    # female: 10/19 at pos 5, 12, 30; pos 20 is below min depth in this pool
-    assert row.pi_female == pytest.approx((30 / 19) / 40)
-    # male: 10/19 at pos 8, 20, although pos 20 is below min depth in the female pool
-    assert row.pi_male == pytest.approx((20 / 19) / 49)
-
-
 def test_sliding_windows():
     d = np.ones(100)
     w = window_frame("c", 0, 100, None, d, d, Params(window_size=40, output_resolution=30))
@@ -199,30 +185,15 @@ def test_sliding_windows():
     assert w["end"].tolist() == [40, 70, 100, 100]
     assert w["n_sites_used"].tolist() == [0, 0, 0, 0]
     assert w["avg_het_female"].isna().all() and w["avg_het_male"].isna().all()
-    assert w["pi_female"].isna().all() and w["pi_male"].isna().all()  # depth below min_depth
-
-
-def test_nucleotide_diversity_without_sites():
-    d = np.full(100, 20)
-    w = window_frame("c", 0, 100, None, d, d, Params(window_size=100, output_resolution=100))
-    assert w["pi_female"].tolist() == [0] and w["pi_male"].tolist() == [0]
-
-
-def test_run_analysis_nucleotide_diversity(bams, pool_vcf, tmp_path):
-    params = Params(min_depth=2, window_size=50, output_resolution=50)
-    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", params, plot=False)
-    row = pd.read_csv(out.windows, sep="\t").set_index("contig").loc["chr1"]
-    # female BAM depth is 2 on 10 bases only: sites at pos 5 (10/19) and 8 (0) are counted
-    assert row.pi_female == pytest.approx((10 / 19) / 10)
-    assert np.isnan(row.pi_male)  # male BAM depth is 1
 
 
 def test_run_analysis(bams, pool_vcf, tmp_path):
     out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "out", SMALL, plot=False)
     win = pd.read_csv(out.windows, sep="\t").set_index("contig")
-    assert win.loc["chr1", "depth_female"] == pytest.approx(20 / 50)
+    # one female read of MAPQ 60; the MAPQ 5 one is below the default minimum for depth
+    assert win.loc["chr1", "depth_female"] == pytest.approx(10 / 50)
     assert win.loc["chr1", "depth_male"] == 1
-    # relative to the median window depth: female 0.2, male 1 -> (0.4 / 0.2) / 1 = 2
+    # relative to the median window depth: female 0.1, male 1 -> (0.2 / 0.1) / 1 = 2
     assert win.loc["chr1", "depth_ratio_log2"] == pytest.approx(1.0)
     assert win.loc["chr1", "depth_ratio"] == pytest.approx(2.0)
     assert win.loc["chr2", "female_snps"] == 0
@@ -478,7 +449,7 @@ def test_qc_report(bams, pool_vcf, tmp_path):
     )
     assert "female\t2\t0\t0\t2\t0\t0.00" in lines
     assert "male\t2\t0\t0\t2\t0\t0.00" in lines
-    assert "chr1\t50\t0\t0.4\t1" in lines
+    assert "chr1\t50\t0\t0.2\t1" in lines
     assert "chr2\t30\t0\t0\t1" in lines
 
 
@@ -488,7 +459,7 @@ def test_qc_report_region(bams, pool_vcf, tmp_path):
     )
     lines = out.qc.read_text().splitlines()
     assert "female\t2\t0\t0\t2\t0\t0.00" in lines  # still counted over the whole BAM
-    assert "chr1\t10\t0\t2\t1" in lines
+    assert "chr1\t10\t0\t1\t1" in lines
     assert not any(line.startswith("chr2") for line in lines)
 
 
@@ -563,8 +534,6 @@ def test_window_frame_partial_mask(pool_vcf, tmp_path):
     assert row.n_sites_used == 2  # pos 12 and 30; pos 20 is below min depth in the female pool
     assert (row.depth_female, row.depth_male) == (20, 30)
     # 40 unmasked callable bases: female 10/19 at pos 12, 30; male 10/19 at pos 12, 20
-    assert row.pi_female == pytest.approx((20 / 19) / 40)
-    assert row.pi_male == pytest.approx((20 / 19) / 40)
     assert row.n_callable_sites == 40  # masked bases are not callable
     assert row.n_sites_dropped == 1
     assert row.avg_het_female == pytest.approx((20 / 19) / 40)
@@ -579,9 +548,9 @@ def test_window_frame_fully_masked_window():
     assert w["start"].tolist() == [1, 26]  # the window grid is unchanged
     assert w.loc[0, ["n_sites_used", "n_sites_dropped", "n_callable_sites"]].tolist() == [0, 0, 0]
     assert w.loc[1, "n_callable_sites"] == 25
-    for col in ("fst", "pi_female", "pi_male", "depth_female", "depth_male"):
+    for col in ("fst", "depth_female", "depth_male"):
         assert np.isnan(w.loc[0, col])
-    assert (w.loc[1, "depth_female"], w.loc[1, "pi_female"]) == (20, 0)
+    assert w.loc[1, "depth_female"] == 20
 
 
 def test_run_analysis_mask(bams, pool_vcf, tmp_path):
@@ -616,7 +585,7 @@ def test_run_analysis_mask_with_region(bams, pool_vcf, tmp_path):
     win = pd.read_csv(out.windows, sep="\t")
     assert win["n_sites_used"].tolist() == [1]
     lines = out.qc.read_text().splitlines()
-    assert "chr1\t10\t1\t2\t1" in lines  # only the masked bases of the region are reported
+    assert "chr1\t10\t1\t1\t1" in lines  # only the masked bases of the region are reported
     assert not any(line.startswith("chr2") for line in lines)
 
 
@@ -667,7 +636,7 @@ NON_SNP_RECORDS = [
     ("AT", "GC"),  # MNP
     ("A", "G,*"),  # spanning deletion
     ("A", "C,G,AT"),  # indel as the last allele read
-    ("A", "C,G,T,AT"),  # indel beyond the 3 ALT alleles read
+    ("A", "C,G,T,AT"),  # indel allele beyond the 3 a SNP can have
     ("A", "C,G,T,AT,AG"),
     ("A", "C,G,T,<NON_REF>"),
 ]
@@ -700,18 +669,22 @@ def test_only_non_snp_records(tmp_path, caplog):
     with caplog.at_level("INFO", logger="pypsass"):
         (t,) = list(read_vcf_counts(vcf, "F", "M"))
     assert len(t) == 0  # no site to analyse, but the records are classified
-    assert t.kinds.kind.tolist() == [2, 2, 2, 3, 3, 2, 3, 3, 3]
-    assert f"{len(NON_SNP_RECORDS)} non-SNP record(s) dropped" in caplog.text
+    assert t.kinds.kind.tolist() == [2, 2, 2, 3, 3, 2, 2, 2, 3]
+    assert len(t.indels) == 6  # the records of kind 2
+    assert "3 record(s) that are neither SNPs nor indels dropped" in caplog.text
 
 
-def test_indels_are_absent_from_all_outputs(bams, tmp_path):
+def test_indels_are_absent_from_the_snp_outputs(bams, tmp_path):
     vcf = write_vcf(tmp_path / "v.vcf", [("A", "G"), ("A", "AT"), ("A", "C,G,T,AT")])
     params = Params(window_size=50, output_resolution=50)
     plain = write_vcf(tmp_path / "plain.vcf", [("A", "G")])
     out = run_analysis(vcf, "F", "M", *bams, tmp_path / "o", params, plot=False)
     ref = run_analysis(plain, "F", "M", *bams, tmp_path / "r", params, plot=False)
-    for name in ("windows", "snps", "fst_sites"):
+    for name in ("snps", "fst_sites"):
         assert getattr(out, name).read_text() == getattr(ref, name).read_text()
+    windows, plain_windows = (pd.read_csv(o.windows, sep="\t") for o in (out, ref))
+    snp_columns = [c for c in windows if "indel" not in c]
+    pd.testing.assert_frame_equal(windows[snp_columns], plain_windows[snp_columns])
 
 
 def test_read_mapq(tmp_path):
@@ -734,8 +707,12 @@ def test_read_mapq(tmp_path):
     assert mapq.total[[0, 5, 10, 15, 20, 25, 35]].tolist() == [60, 80, 20, 0, 30, 0, 30]
     # the same reads as the depth
     np.testing.assert_array_equal(mapq.n_reads, read_depth(bam, "chr1", 0, 50))
-    filtered = read_mapq(bam, "chr1", 0, 50, min_mapq=30)
-    assert filtered.n_reads[0] == 1 and filtered.total[0] == 60
+    # the minimum MAPQ leaves reads out of the depth, not out of the MAPQ and multimapping sums
+    scan = scan_bam(bam, "chr1", 0, 50, min_mapq=30)
+    assert scan.depth[0] == 1 and scan.depth[10] == 0
+    np.testing.assert_array_equal(scan.mapq.n_reads, mapq.n_reads)
+    np.testing.assert_array_equal(scan.mapq.total, mapq.total)
+    assert scan.mapq.n_multi[0] == 1
     clipped = read_mapq(bam, "chr1", 8, 12)
     assert clipped.n_reads.tolist() == [3, 3, 1, 1]
     assert clipped.total.tolist() == [80, 80, 20, 20]
@@ -765,13 +742,16 @@ def test_mapq_outputs(bams, pool_vcf, tmp_path):
     assert "chr1\t30\t3\tfemale\tG\tNA\t60" in lines
 
 
-def test_mapq_uses_min_map_quality(bams, pool_vcf, tmp_path):
-    params = Params(window_size=50, output_resolution=50, min_map_quality=10)
+@pytest.mark.parametrize(("min_mapq", "depth"), [(0, 20 / 50), (10, 10 / 50)])
+def test_min_map_quality_filters_depth_only(bams, pool_vcf, tmp_path, min_mapq, depth):
+    params = Params(window_size=50, output_resolution=50, min_map_quality=min_mapq)
     out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", params, plot=False)
     win = pd.read_csv(out.windows, sep="\t").set_index("contig")
-    assert win.loc["chr1", "avg_mapq_female"] == 60
-    assert pd.read_csv(out.fst_sites, sep="\t")["mapq_female"].iloc[0] == 60
-    assert pd.read_csv(out.snps, sep="\t")["mapq_female"].iloc[0] == 60
+    assert win.loc["chr1", "depth_female"] == pytest.approx(depth)
+    # MAPQ is over all reads, of MAPQ 60 and 5
+    assert win.loc["chr1", "avg_mapq_female"] == pytest.approx(32.5)
+    assert pd.read_csv(out.fst_sites, sep="\t")["mapq_female"].iloc[0] == 32.5
+    assert pd.read_csv(out.snps, sep="\t")["mapq_female"].iloc[0] == 32.5
 
 
 def test_mapq_with_mask(bams, pool_vcf, tmp_path):
@@ -960,15 +940,20 @@ def test_sex_linkage_score():
         {
             "fst": rng.normal(0.05, 0.01, n),
             "depth_ratio_log2": rng.normal(0, 0.05, n),
+            "rel_depth_female": np.ones(n),
+            "rel_depth_male": np.ones(n),
             "female_snps": rng.integers(0, 3, n),
             "male_snps": rng.integers(0, 3, n),
+            "female_indels": rng.integers(0, 3, n),
+            "male_indels": rng.integers(0, 3, n),
             "n_callable_sites": np.full(n, 1000),
-            "pi_female": rng.normal(0.01, 0.001, n),
-            "pi_male": rng.normal(0.01, 0.001, n),
         }
     )
     w.loc[10, ["fst", "depth_ratio_log2", "male_snps"]] = [0.6, 0.9, 40]  # XY-like
     w.loc[20, ["fst", "depth_ratio_log2", "female_snps"]] = [0.6, -0.9, 40]  # ZW-like
+    with_indels = w.copy()
+    with_indels.loc[30, "male_indels"] = 40  # specific indels alone raise the score
+    assert add_sex_linkage_score(with_indels)["sex_linkage_score"].abs()[30] > 5
     score = add_sex_linkage_score(w)["sex_linkage_score"]
     assert score[10] > 5 and score[20] < -5
     assert score.drop([10, 20]).abs().max() < score[10] / 2
@@ -980,11 +965,13 @@ def test_sex_linkage_score_undefined_and_unsigned():
         {
             "fst": [0.1, 0.12, 0.11, 0.9],
             "depth_ratio_log2": [np.nan] * 4,
+            "rel_depth_female": [np.nan] * 4,
+            "rel_depth_male": [np.nan] * 4,
             "female_snps": [0, 0, 0, 0],
             "male_snps": [0, 0, 0, 0],
+            "female_indels": [0, 0, 0, 0],
+            "male_indels": [0, 0, 0, 0],
             "n_callable_sites": [0, 10, 10, 10],
-            "pi_female": [np.nan] * 4,
-            "pi_male": [np.nan] * 4,
         }
     )
     score = add_sex_linkage_score(w)["sex_linkage_score"]
@@ -993,6 +980,43 @@ def test_sex_linkage_score_undefined_and_unsigned():
     # a signal without spread (MAD 0) is left out, and nothing is left to score
     flat = add_sex_linkage_score(w.assign(fst=0.1))
     assert flat["sex_linkage_score"].isna().all()
+
+
+def test_sex_linkage_score_sign_of_sex_limited_depth():
+    # (female, male) relative depth: male-limited, female-limited, male or female hemizygous, then
+    # more than 4-fold differences below the cut-offs of limited_pool: male only, female only.
+    # Autosomal windows make the reference of the z-scores
+    cases = [(0.05, 0.7), (0.7, 0.05), (1.0, 0.5), (0.5, 1.0), (0.002, 0.15), (0.15, 0.002)]
+    autosomal = np.random.default_rng(0).normal(1, 0.02, (40, 2))
+    female, male = np.vstack([cases, autosomal]).T
+    n = len(female)
+    w = pd.DataFrame(
+        {
+            "fst": np.random.default_rng(1).normal(0.05, 0.01, n),
+            "depth_ratio_log2": np.log2(female / male),
+            "rel_depth_female": female,
+            "rel_depth_male": male,
+            "female_snps": 0,
+            "male_snps": 0,
+            "female_indels": 0,
+            "male_indels": 0,
+            "n_callable_sites": 10,
+        }
+    )
+    score = add_sex_linkage_score(w)["sex_linkage_score"]
+    assert np.sign(score[: len(cases)]).tolist() == [1, -1, 1, -1, 1, -1]
+
+
+def test_low_mapq_reads_make_bases_callable(tmp_path):
+    # MAPQ 0 reads add no depth, but their bases are callable, as the VCF sites on them are counted
+    reads = [("chr1", 0, "A" * 50, 0)] * 10
+    bam = make_bam(tmp_path / "multi.bam", reads)
+    scan = scan_bam(bam, "chr1", 0, 50, min_mapq=20)
+    w = window_frame(
+        "chr1", 0, 50, None, scan.depth, scan.depth, SMALL, mapq_f=scan.mapq, mapq_m=scan.mapq
+    )
+    assert w["depth_female"].iloc[0] == 0
+    assert w["n_callable_sites"].iloc[0] == w["n_callable_both"].iloc[0] == 50
 
 
 def make_chunk_bam(path):
@@ -1044,21 +1068,23 @@ def test_window_frame_starts_end():
 
 
 @pytest.mark.parametrize("threads", [1, 2])
-def test_chunked_run_gives_the_same_outputs(tmp_path, pool_vcf, monkeypatch, threads):
+def test_chunked_run_gives_the_same_outputs(tmp_path, indel_vcf, monkeypatch, threads):
     female = make_chunk_bam(tmp_path / "female.bam")
     male = make_bam(tmp_path / "male.bam", [("chr1", 0, "A" * 50, 60), ("chr2", 0, "A" * 30, 60)])
     bed = write_bed(tmp_path, "chr1\t18\t23\n")
     params = Params(min_depth=2, window_size=20, output_resolution=10)
     for region in (None, "chr1:5-44"):
         ref = run_analysis(
-            pool_vcf, "F", "M", female, male, tmp_path / "ref", params,
+            indel_vcf, "F", "M", female, male, tmp_path / "ref", params,
             region=region, plot=False, mask=bed,
         )  # fmt: skip
-        ref_text = {k: getattr(ref, k).read_text() for k in ("windows", "snps", "fst_sites", "qc")}
+        names = ("windows", "snps", "indels", "fst_sites", "qc")
+        ref_text = {k: getattr(ref, k).read_text() for k in names}
+        assert len(ref_text["indels"].splitlines()) > 3  # indels on several chunks
         with monkeypatch.context() as m:
             m.setattr(pypsass.analysis, "CHUNK_BP", 10)  # chunks of 10 bp, windows of 20
             out = run_analysis(
-                pool_vcf, "F", "M", female, male, tmp_path / "chunked", params,
+                indel_vcf, "F", "M", female, male, tmp_path / "chunked", params,
                 region=region, plot=False, mask=bed, threads=threads,
             )  # fmt: skip
         for name, text in ref_text.items():
@@ -1138,7 +1164,8 @@ def test_multimapping_and_multiallelic_proportions(pool_vcf, tmp_path):
     params = Params(window_size=50, output_resolution=50, min_map_quality=1)
     filtered = run_analysis(pool_vcf, "F", "M", female, male, tmp_path / "o3", params, plot=False)
     fwin = pd.read_csv(filtered.windows, sep="\t").set_index("contig")
-    assert fwin.loc["chr1", "prop_multimap_female"] == pytest.approx(1 / 3)  # only NH=2 is left
+    assert fwin.loc["chr1", "prop_multimap_female"] == 0.5  # MAPQ 0 reads still count
+    assert fwin.loc["chr1", "depth_female"] == pytest.approx(30 / 50)  # but not in depth
 
 
 def test_vcf_indel_and_multiallelic_metrics(tmp_path):
@@ -1155,13 +1182,13 @@ def test_vcf_indel_and_multiallelic_metrics(tmp_path):
         )  # fmt: skip
         row = pd.read_csv(out.windows, sep="\t").set_index("contig").loc["chr1"]
         assert row.n_callable_sites == 50
-        assert row.n_indels == 2  # the MNP and the record with 4 ALT alleles are neither
-        assert row.prop_indels == pytest.approx(2 / 50)
+        assert row.n_indels == 3  # the MNP is none; one has its indel allele 4th
+        assert row.prop_indels == pytest.approx(3 / 50)
         assert row.prop_multiallelic_sites == pytest.approx(1 / 50)
     bed = write_bed(tmp_path, "chr1\t5\t15\n")  # masks the records at 6 and 11
     masked = run_analysis(vcf, "F", "M", female, male, tmp_path / "m", SMALL, plot=False, mask=bed)
     row = pd.read_csv(masked.windows, sep="\t").set_index("contig").loc["chr1"]
-    assert row.n_indels == 0
+    assert row.n_indels == 1  # the record at 26
     assert row.n_callable_sites == 40
 
 
@@ -1275,3 +1302,71 @@ def test_summary_segregation(bams, pool_vcf, tmp_path):
     windows = pd.read_csv(out.windows, sep="\t")
     both = windows[["rel_depth_female", "rel_depth_male"]].notna().all(axis=1).sum()
     assert one["depth"]["n_windows"] + one["depth"]["n_outside"] == both
+
+
+def indel_rows(out) -> list:
+    table = pd.read_csv(out.indels, sep="\t")
+    return table[["contig", "pos", "pool", "ref", "allele"]].values.tolist()
+
+
+def test_pool_specific_indels(bams, indel_vcf, pool_vcf, tmp_path):
+    out = run_analysis(indel_vcf, "F", "M", *bams, tmp_path / "o", SMALL, plot=False)
+    assert indel_rows(out) == [
+        ["chr1", 6, "female", "A", "A"],  # the REF allele can be the specific one
+        ["chr1", 14, "male", "GCC", "G"],
+        ["chr1", 24, "female", "T", "T"],  # the depth counts all 4 ALT alleles
+        ["chr2", 10, "male", "G", "G"],
+    ]
+    win = pd.read_csv(out.windows, sep="\t").set_index("contig")
+    row = win.loc["chr1"]
+    assert (row.n_indels_used, row.female_indels, row.male_indels) == (3, 2, 1)
+    assert row.prop_female_indels == pytest.approx(2 / 3)
+    assert row.prop_male_indels == pytest.approx(1 / 3)
+    assert row.ratio_male_female_indels == pytest.approx(0.5)
+    assert row.diff_female_male_indels == 1
+    assert (win.loc["chr2", "female_indels"], win.loc["chr2", "male_indels"]) == (0, 1)
+    assert np.isnan(win.loc["chr2", "ratio_male_female_indels"])
+    # indels change none of the SNP statistics
+    without = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "w", SMALL, plot=False)
+    assert out.snps.read_text() == without.snps.read_text()
+    assert out.fst_sites.read_text() == without.fst_sites.read_text()
+    before = pd.read_csv(without.windows, sep="\t").set_index("contig")
+    changed = [c for c in before if "indel" in c] + ["sex_linkage_score"]
+    pd.testing.assert_frame_equal(win.drop(columns=changed), before.drop(columns=changed))
+    assert before["female_indels"].tolist() == [0, 0]
+    assert len(pd.read_csv(without.indels, sep="\t")) == 0
+
+
+def test_indels_mask_region_and_biallelic(bams, indel_vcf, tmp_path):
+    def run(name, **options):
+        return run_analysis(
+            indel_vcf, "F", "M", *bams, tmp_path / name, SMALL, plot=False, **options
+        )
+
+    masked = run("m", mask=write_bed(tmp_path, "chr1\t5\t6\n"))  # chr1:6
+    assert [r[1] for r in indel_rows(masked)] == [14, 24, 10]
+    assert pd.read_csv(masked.windows, sep="\t")["female_indels"].tolist() == [1, 0]
+    assert [r[1] for r in indel_rows(run("r", region="chr1:10-30"))] == [14, 24]
+    # --biallelic-snps is about SNPs only
+    assert [r[1] for r in indel_rows(run("b", biallelic_snps=True))] == [6, 14, 24, 10]
+
+
+def test_indels_on_a_contig_without_snps(bams, tmp_path, indel_vcf):
+    lines = indel_vcf.read_text().splitlines(keepends=True)
+    vcf = tmp_path / "no_chr2_snps.vcf"
+    vcf.write_text("".join(line for line in lines if not line.startswith("chr2\t3\t")))
+    out = run_analysis(vcf, "F", "M", *bams, tmp_path / "o", SMALL, plot=False)
+    assert indel_rows(out)[-1] == ["chr2", 10, "male", "G", "G"]
+    win = pd.read_csv(out.windows, sep="\t").set_index("contig")
+    assert (win.loc["chr2", "n_sites_used"], win.loc["chr2", "male_indels"]) == (0, 1)
+
+
+def test_indels_with_too_many_alleles_are_dropped(tmp_path, indel_vcf, caplog):
+    alts = ",".join("T" + "A" * n for n in range(1, 10))  # 9 ALT alleles
+    with indel_vcf.open("a") as fh:
+        fh.write(f"chr2\t20\t.\tT\t{alts}\t.\t.\t.\tAD\t1{',1' * 9}\t1{',1' * 9}\n")
+    with caplog.at_level("INFO", logger="pypsass"):
+        tables = {t.contig: t for t in read_vcf_counts(indel_vcf, "F", "M")}
+    assert tables["chr2"].indels.pos.tolist() == [10]
+    assert tables["chr1"].indels.female.shape[1] == 5  # REF and 4 ALT alleles
+    assert "1 indel record(s) with more than 8 ALT alleles dropped" in caplog.text

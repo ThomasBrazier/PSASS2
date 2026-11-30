@@ -98,7 +98,13 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--freq-hom", type=float, default=D.freq_hom)
     a.add_argument("--range-hom", type=frequency_range, default=D.range_hom)
     a.add_argument("--min-fst", type=float, default=D.min_fst)
-    a.add_argument("--min-map-quality", type=int, default=D.min_map_quality)
+    a.add_argument(
+        "--min-map-quality",
+        type=int,
+        default=D.min_map_quality,
+        help="minimum mapping quality of the reads counted in depth (default: %(default)s); "
+        "mapq and multimapping columns use all reads",
+    )
     a.add_argument(
         "--sfs-samples",
         type=int,
@@ -133,6 +139,65 @@ def build_parser() -> argparse.ArgumentParser:
         default=D.sequencing_error,
         help="probability that a read shows the other allele (default: %(default)s)",
     )
+
+    m = p.add_argument_group(
+        "sex-linkage model",
+        "posterior probabilities of XY and ZW linkage from allele frequencies, depth and both "
+        "(uses --pool-size-female, --pool-size-male and --sequencing-error)",
+    )
+    m.add_argument(
+        "--sex-model",
+        choices=("off", "auto", "xy", "zw", "both"),
+        default=D.sex_model,
+        help="auto fits no sex chromosome, XY, ZW and both, and selects by BIC "
+        "(default: %(default)s)",
+    )
+    m.add_argument(
+        "--sex-likelihood",
+        choices=("auto", "betabinomial", "exact"),
+        default=D.sex_likelihood,
+        help="exact sums over the chromosomes in each pool, betabinomial approximates it; auto "
+        "is exact up to 200 individuals per pool (default: %(default)s)",
+    )
+    m.add_argument(
+        "--overdispersion",
+        type=lambda text: None if text == "estimate" else float(text),
+        default=D.overdispersion,
+        help="over-dispersion of the read counts beyond pool sampling, a number or 'estimate' "
+        "from the pool frequency differences (default: estimate)",
+    )
+    m.add_argument(
+        "--estimate-error",
+        action="store_true",
+        help="fit the sequencing error, starting from --sequencing-error (experimental: biased "
+        "upwards in simulations)",
+    )
+    m.add_argument(
+        "--min-minor-reads",
+        type=int,
+        default=D.min_minor_reads,
+        help="reads of the minor allele over both pools for a site to enter the model "
+        "(default: %(default)s)",
+    )
+    m.add_argument(
+        "--min-model-sites",
+        type=int,
+        default=D.min_model_sites,
+        help="sites a window needs for a frequency posterior (default: %(default)s)",
+    )
+    m.add_argument(
+        "--posterior-threshold",
+        type=float,
+        default=D.posterior_threshold,
+        help="posterior above which a window is called (default: %(default)s)",
+    )
+    m.add_argument(
+        "--bootstrap",
+        type=int,
+        default=D.bootstrap,
+        help="parametric bootstrap replicates under the null model, to calibrate delta BIC and "
+        "the highest window Bayes factor (default: %(default)s)",
+    )
     return p
 
 
@@ -157,6 +222,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             min_alternate_count=args.min_alternate_count,
             min_alternate_fraction=args.min_alternate_fraction,
             sequencing_error=args.sequencing_error,
+            sex_model=args.sex_model,
+            sex_likelihood=args.sex_likelihood,
+            overdispersion=args.overdispersion,
+            estimate_error=args.estimate_error,
+            min_minor_reads=args.min_minor_reads,
+            min_model_sites=args.min_model_sites,
+            posterior_threshold=args.posterior_threshold,
+            bootstrap=args.bootstrap,
         )
         out = run_analysis(
             args.vcf,
@@ -176,7 +249,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except InputError as exc:
         print(f"pypsass: error: {exc}", file=sys.stderr)
         return 1
-    for path in (out.windows, out.snps, out.fst_sites, out.qc, out.summary, out.sfs, out.figures, out.dashboard):
+    for path in (out.windows, out.snps, out.indels, out.fst_sites, out.qc, out.summary, out.sfs, out.sex_sites, out.figures, out.dashboard):
         if path is not None:
             print(f"pypsass: wrote {path}", file=sys.stderr)
     if out.dashboard is not None and args.view is not None:

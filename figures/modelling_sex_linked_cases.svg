@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 600" width="1040" height="600" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<style>
+  .bg{fill:#fcfcfb}
+  .t1{fill:#1f1f1d}.t2{fill:#4a4944}.t3{fill:#7a7972}
+  .grid{stroke:#e6e5e0}.axis{stroke:#bdbcb5;stroke-width:1}
+  .auto{stroke:#6b6a65;fill:#6b6a65}.xy{stroke:#2a78d6;fill:#2a78d6}.zw{stroke:#eb6834;fill:#eb6834}
+  .bxy{fill:#2a78d6;fill-opacity:.12}.bzw{fill:#eb6834;fill-opacity:.12}
+  .ring{stroke:#fcfcfb;stroke-width:2}
+  @media (prefers-color-scheme: dark){
+    .bg{fill:#1a1a19}
+    .t1{fill:#f0efec}.t2{fill:#c3c2b7}.t3{fill:#9a9991}
+    .grid{stroke:#2e2e2c}.axis{stroke:#55544f}
+    .auto{stroke:#9a9991;fill:#9a9991}.xy{stroke:#3987e5;fill:#3987e5}.zw{stroke:#d95926;fill:#d95926}
+    .bxy{fill:#3987e5;fill-opacity:.18}.bzw{fill:#d95926;fill-opacity:.18}
+    .ring{stroke:#1a1a19}
+  }
+</style>
+<rect width="1040" height="600" class="bg"/>
+<text x="24.0" y="32.0" class="t1" font-size="17" text-anchor="start" font-weight="600">Expected pool signal for each segregation case</text>
+<text x="24.0" y="54.0" class="t2" font-size="12.5" text-anchor="start">Allele b frequencies follow File S1 definitions of f; lines are traced for f from 0 to 1, dots mark f = 1 (fixed X–Y or Z–W difference).</text>
+<line x1="24" y1="84" x2="50" y2="84" class="auto" stroke-width="3" stroke-linecap="round"/>
+<text x="58.0" y="88.0" class="t2" font-size="12" text-anchor="start">Autosomal (haploid, paralog and hemizygous coincide in frequencies)</text>
+<line x1="512.8" y1="84" x2="538.8" y2="84" class="xy" stroke-width="3" stroke-linecap="round"/>
+<text x="546.8" y="88.0" class="t2" font-size="12" text-anchor="start">XY gametolog</text>
+<line x1="649.5999999999999" y1="84" x2="675.5999999999999" y2="84" class="zw" stroke-width="3" stroke-linecap="round"/>
+<text x="683.6" y="88.0" class="t2" font-size="12" text-anchor="start">ZW gametolog</text>
+<line x1="24" y1="108" x2="50" y2="108" class="xy" stroke-width="2.5" stroke-dasharray="6 4"/>
+<text x="58.0" y="112.0" class="t2" font-size="12" text-anchor="start">dashed = subtype 2 (polymorphic X/Z, other copy fixed for b)</text>
+<rect x="464" y="100" width="26" height="16" class="bxy"/>
+<text x="498.0" y="112.0" class="t2" font-size="12" text-anchor="start">current PSASS bands: male-specific (blue), female-specific (orange)</text>
+<text x="26.0" y="136.0" class="t1" font-size="14" text-anchor="start" font-weight="600">A · Allele frequency (frequency model)</text>
+<rect x="70.0" y="287.2" width="31.7" height="105.6" class="bxy"/>
+<rect x="418.3" y="287.2" width="31.7" height="105.6" class="bxy"/>
+<rect x="207.2" y="498.3" width="105.6" height="31.7" class="bzw"/>
+<rect x="207.2" y="150.0" width="105.6" height="31.7" class="bzw"/>
+<line x1="84.1" y1="530.0" x2="84.1" y2="150.0" class="grid" stroke-width="1" stroke-linecap="round"/>
+<line x1="70.0" y1="515.9" x2="450.0" y2="515.9" class="grid" stroke-width="1" stroke-linecap="round"/>
+<text x="84.1" y="548.0" class="t3" font-size="11" text-anchor="middle">0</text>
+<text x="62.0" y="519.9" class="t3" font-size="11" text-anchor="end">0</text>
+<line x1="172.0" y1="530.0" x2="172.0" y2="150.0" class="grid" stroke-width="1" stroke-linecap="round"/>
+<line x1="70.0" y1="428.0" x2="450.0" y2="428.0" class="grid" stroke-width="1" stroke-linecap="round"/>
+<text x="172.0" y="548.0" class="t3" font-size="11" text-anchor="middle">0.25</text>
+<text x="62.0" y="432.0" class="t3" font-size="11" text-anchor="end">0.25</text>
+<line x1="260.0" y1="530.0" x2="260.0" y2="150.0" class="grid" stroke-width="1" stroke-linecap="round"/>
+<line x1="70.0" y1="340.0" x2="450.0" y2="340.0" class="grid" stroke-width="1" stroke-linecap="round"/>
+<text x="260.0" y="548.0" class="t3" font-size="11" text-anchor="middle">0.5</text>
+<text x="62.0" y="344.0" class="t3" font-size="11" text-anchor="end">0.5</text>
+<line x1="348.0" y1="530.0" x2="348.0" y2="150.0" class="grid" stroke-width="1" stroke-linecap="round"/>
+<line x1="70.0" y1="252.0" x2="450.0" y2="252.0" class="grid" stroke-width="1" stroke-linecap="round"/>
+<text x="348.0" y="548.0" class="t3" font-size="11" text-anchor="middle">0.75</text>
+<text x="62.0" y="256.0" class="t3" font-size="11" text-anchor="end">0.75</text>
+<line x1="435.9" y1="530.0" x2="435.9" y2="150.0" class="grid" stroke-width="1" stroke-linecap="round"/>
+<line x1="70.0" y1="164.1" x2="450.0" y2="164.1" class="grid" stroke-width="1" stroke-linecap="round"/>
+<text x="435.9" y="548.0" class="t3" font-size="11" text-anchor="middle">1</text>
+<text x="62.0" y="168.1" class="t3" font-size="11" text-anchor="end">1</text>
+<rect x="70" y="150" width="380" height="380" class="axis" fill="none"/>
+<text x="260.0" y="570.0" class="t2" font-size="12.5" text-anchor="middle">Female pool frequency of b  (p_F)</text>
+<text x="26.0" y="340.0" class="t2" font-size="12.5" text-anchor="middle" transform="rotate(-90 26.0 340.0)">Male pool frequency of b  (p_M)</text>
+<line x1="84.1" y1="515.9" x2="435.9" y2="164.1" class="auto" stroke-width="3" stroke-linecap="round"/>
+<line x1="84.1" y1="515.9" x2="435.9" y2="340.0" class="xy" stroke-width="2.5" stroke-linecap="round"/>
+<line x1="435.9" y1="164.1" x2="84.1" y2="340.0" class="xy" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="6 4"/>
+<line x1="84.1" y1="515.9" x2="84.1" y2="340.0" class="xy" stroke-width="3.5" stroke-linecap="round"/>
+<line x1="435.9" y1="164.1" x2="435.9" y2="340.0" class="xy" stroke-width="3.5" stroke-linecap="round"/>
+<line x1="84.1" y1="515.9" x2="260.0" y2="164.1" class="zw" stroke-width="2.5" stroke-linecap="round"/>
+<line x1="435.9" y1="164.1" x2="260.0" y2="515.9" class="zw" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="6 4"/>
+<line x1="84.1" y1="515.9" x2="260.0" y2="515.9" class="zw" stroke-width="3.5" stroke-linecap="round"/>
+<line x1="435.9" y1="164.1" x2="260.0" y2="164.1" class="zw" stroke-width="3.5" stroke-linecap="round"/>
+<circle cx="84.1" cy="340.0" r="5.5" class="xy ring"><title>XY3/XY2, f=1</title></circle>
+<circle cx="435.9" cy="340.0" r="5.5" class="xy ring"><title>XY4/XY1, f=1</title></circle>
+<circle cx="260.0" cy="515.9" r="5.5" class="zw ring"><title>ZW3/ZW2, f=1</title></circle>
+<circle cx="260.0" cy="164.1" r="5.5" class="zw ring"><title>ZW4/ZW1, f=1</title></circle>
+<text x="172.0" y="422.0" class="t1" font-size="12" text-anchor="start" transform="rotate(-45 172.0 422.0)">A  (f, f)</text>
+<text x="337.4" y="403.3" class="t1" font-size="11.5" text-anchor="start" transform="rotate(-26.6 337.4 403.3)">XY1  (f, f/2)</text>
+<text x="260.0" y="246.0" class="t1" font-size="11.5" text-anchor="start" transform="rotate(-26.6 260.0 246.0)">XY2  (1−f, 1−f/2)</text>
+<text x="102.1" y="431.5" class="t1" font-size="11.5" text-anchor="middle" transform="rotate(-90 102.1 431.5)">XY3  (0, f/2)</text>
+<text x="417.9" y="269.6" class="t1" font-size="11.5" text-anchor="middle" transform="rotate(90 417.9 269.6)">XY4  (1, 1−f/2)</text>
+<text x="172.0" y="375.2" class="t1" font-size="11.5" text-anchor="start" transform="rotate(-63.4 172.0 375.2)">ZW1  (f/2, f)</text>
+<text x="310.2" y="463.6" class="t1" font-size="11.5" text-anchor="start">ZW2  (1−f/2, 1−f)</text>
+<text x="245.9" y="508.9" class="t1" font-size="11.5" text-anchor="end">ZW3  (f/2, 0)</text>
+<text x="274.1" y="179.1" class="t1" font-size="11.5" text-anchor="start">ZW4  (1−f/2, 1)</text>
+<text x="546.0" y="136.0" class="t1" font-size="14" text-anchor="start" font-weight="600">B · Relative depth (depth model)</text>
+<line x1="590.0" y1="530.0" x2="590.0" y2="150.0" class="grid" stroke-width="1" stroke-linecap="round"/>
+<line x1="590.0" y1="530.0" x2="970.0" y2="530.0" class="grid" stroke-width="1" stroke-linecap="round"/>
+<text x="590.0" y="548.0" class="t3" font-size="11" text-anchor="middle">0</text>
+<text x="582.0" y="534.0" class="t3" font-size="11" text-anchor="end">0</text>
+<line x1="672.6" y1="530.0" x2="672.6" y2="150.0" class="grid" stroke-width="1" stroke-linecap="round"/>
+<line x1="590.0" y1="447.4" x2="970.0" y2="447.4" class="grid" stroke-width="1" stroke-linecap="round"/>
+<text x="672.6" y="548.0" class="t3" font-size="11" text-anchor="middle">0.5</text>
+<text x="582.0" y="451.4" class="t3" font-size="11" text-anchor="end">0.5</text>
+<line x1="755.2" y1="530.0" x2="755.2" y2="150.0" class="grid" stroke-width="1" stroke-linecap="round"/>
+<line x1="590.0" y1="364.8" x2="970.0" y2="364.8" class="grid" stroke-width="1" stroke-linecap="round"/>
+<text x="755.2" y="548.0" class="t3" font-size="11" text-anchor="middle">1</text>
+<text x="582.0" y="368.8" class="t3" font-size="11" text-anchor="end">1</text>
+<line x1="837.8" y1="530.0" x2="837.8" y2="150.0" class="grid" stroke-width="1" stroke-linecap="round"/>
+<line x1="590.0" y1="282.2" x2="970.0" y2="282.2" class="grid" stroke-width="1" stroke-linecap="round"/>
+<text x="837.8" y="548.0" class="t3" font-size="11" text-anchor="middle">1.5</text>
+<text x="582.0" y="286.2" class="t3" font-size="11" text-anchor="end">1.5</text>
+<line x1="920.4" y1="530.0" x2="920.4" y2="150.0" class="grid" stroke-width="1" stroke-linecap="round"/>
+<line x1="590.0" y1="199.6" x2="970.0" y2="199.6" class="grid" stroke-width="1" stroke-linecap="round"/>
+<text x="920.4" y="548.0" class="t3" font-size="11" text-anchor="middle">2</text>
+<text x="582.0" y="203.6" class="t3" font-size="11" text-anchor="end">2</text>
+<rect x="590" y="150" width="380" height="380" class="axis" fill="none"/>
+<text x="780.0" y="570.0" class="t2" font-size="12.5" text-anchor="middle">Female relative depth  (r_F)</text>
+<text x="546.0" y="340.0" class="t2" font-size="12.5" text-anchor="middle" transform="rotate(-90 546.0 340.0)">Male relative depth  (r_M)</text>
+<circle cx="755.2" cy="364.8" r="7" class="auto ring"><title>normal: autosome, PAR, young XY/ZW</title></circle>
+<text x="765.2" y="354.8" class="t1" font-size="12" text-anchor="start">normal: autosome, PAR, young XY/ZW</text>
+<circle cx="920.4" cy="199.6" r="7" class="auto ring"><title>duplicated / paralog</title></circle>
+<text x="920.4" y="221.6" class="t1" font-size="12" text-anchor="middle">duplicated / paralog</text>
+<circle cx="755.2" cy="447.4" r="7" class="xy ring"><title>X-hemizygous</title></circle>
+<text x="765.2" y="463.4" class="t1" font-size="12" text-anchor="start">X-hemizygous</text>
+<circle cx="590.0" cy="447.4" r="7" class="xy ring"><title>Y-specific</title></circle>
+<text x="600.0" y="451.4" class="t1" font-size="12" text-anchor="start">Y-specific</text>
+<circle cx="672.6" cy="364.8" r="7" class="zw ring"><title>Z-hemizygous</title></circle>
+<text x="672.6" y="350.8" class="t1" font-size="12" text-anchor="middle">Z-hemizygous</text>
+<circle cx="672.6" cy="530.0" r="7" class="zw ring"><title>W-specific</title></circle>
+<text x="682.6" y="522.0" class="t1" font-size="12" text-anchor="start">W-specific</text>
+<text x="598.0" y="168.0" class="t3" font-size="11" text-anchor="start">reference = homogametic sex; depth / genome median</text>
+</svg>

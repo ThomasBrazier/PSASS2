@@ -11,6 +11,9 @@ h1 { font-size: 16px; margin: 0 0 8px; }
 h2 { font-size: 12px; margin: 14px 0 6px; text-transform: uppercase; letter-spacing: 0.04em;
   color: var(--muted); }
 h3 { font-size: 12px; margin: 10px 0 4px; font-weight: 600; word-break: break-all; }
+summary { cursor: pointer; }
+summary h3 { display: inline-block; margin: 8px 0 4px; }
+summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 input[type="search"], input[type="number"] { width: 100%; padding: 4px 6px; font: inherit;
   border: 1px solid var(--line); border-radius: 4px; }
 button { font: inherit; padding: 2px 8px; cursor: pointer; background: #f6f6f6;
@@ -49,6 +52,10 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
   #controls { width: 100%; height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
   main { height: auto; overflow: visible; }
 }
+
+/* the y labels, where the wheel and a drag rescale a panel */
+#plot { position: relative; }
+#y-handle { position: absolute; top: 0; bottom: 0; left: 0; z-index: 2; }
 
 /* vertical bar, moved with the mouse, to align the tracks */
 #align-bar { position: absolute; top: 0; width: 11px; margin-left: -5px; cursor: ew-resize; z-index: 5; }

@@ -27,11 +27,14 @@ from .bam import (
     scan_bam,
 )
 from .counts import INDEL, MULTIALLELIC_SNP, OTHER, ContigCounts, InputError, RecordKinds
+from .depthmodel import limited_pool
 from .figures import IgvInfo, check_r, render_dashboard, render_figures
 from .mask import BedMask
 from .poolsfs import detected, fold, pool_sfs
 from .progress import Progress
 from .segregation import FREQ_BINS, frequency_histogram, psass_bands, segregation_summary
+from .sexmodel import FitOptions, ModelSites, PoolModel, model_sites
+from .sexrun import SexOptions, run_sex_models
 from .vcf import read_vcf_counts, vcf_contigs
 from .view import DASHBOARD_NAME, FILES_NAME, write_dashboard_files
 
@@ -52,7 +55,7 @@ class Params:
     freq_hom: float = 1.0
     range_hom: float | tuple[float, float] = 0.05
     min_fst: float = 0.1
-    min_map_quality: int = 0
+    min_map_quality: int = 20  # of the reads counted in depth
     figure_contigs: int = 20
     sfs_samples: int = 30
     pool_size_female: int | None = None  # diploid individuals
@@ -60,6 +63,14 @@ class Params:
     min_alternate_count: int = 2  # FreeBayes defaults
     min_alternate_fraction: float = 0.05
     sequencing_error: float = 0.001
+    sex_model: str = "auto"  # off, auto, xy, zw or both
+    sex_likelihood: str = "auto"  # exact, betabinomial or auto
+    overdispersion: float | None = None  # phi0; None: estimated
+    estimate_error: bool = False
+    min_minor_reads: int = 2
+    min_model_sites: int = 5
+    posterior_threshold: float = 0.5  # calibrated on simulated null windows
+    bootstrap: int = 0
 
     def __post_init__(self) -> None:
         if self.min_depth < 2:
@@ -94,6 +105,35 @@ class Params:
             raise InputError("--sequencing-error must be above 0 and below 0.5")
         if self.figure_contigs < 0:
             raise InputError("--figure-contigs must not be negative")
+        self._check_sex_model()
+
+    def _check_sex_model(self) -> None:
+        if self.sex_model not in ("off", "auto", "xy", "zw", "both"):
+            raise InputError("--sex-model must be off, auto, xy, zw or both")
+        if self.sex_likelihood not in ("auto", "betabinomial", "exact"):
+            raise InputError("--sex-likelihood must be auto, betabinomial or exact")
+        if self.overdispersion is not None and not 0 <= self.overdispersion <= 0.5:
+            raise InputError("--overdispersion must be between 0 and 0.5")
+        if self.min_minor_reads < 1:
+            raise InputError("--min-minor-reads must be at least 1")
+        if self.min_model_sites < 1:
+            raise InputError("--min-model-sites must be at least 1")
+        if not 0.5 <= self.posterior_threshold <= 1:
+            raise InputError("--posterior-threshold must be between 0.5 and 1")
+        if self.bootstrap < 0:
+            raise InputError("--bootstrap must not be negative")
+
+    def sex_options(self) -> SexOptions:
+        return SexOptions(
+            mode=self.sex_model,
+            pools=PoolModel(self.pool_size_female, self.pool_size_male, self.sex_likelihood),
+            fit=FitOptions(self.sequencing_error, self.overdispersion, self.estimate_error),
+            min_sites=self.min_model_sites,
+            threshold=self.posterior_threshold,
+            bootstrap=self.bootstrap,
+            window_size=self.window_size,
+            output_resolution=self.output_resolution,
+        )
 
 
 @dataclass
@@ -196,11 +236,19 @@ MAPQ_COLUMNS = ["mapq_female", "mapq_male"]
 SNP_COLUMNS = [
     "contig", "pos", "n_alleles", "pool", "allele", *MAPQ_COLUMNS,
 ]  # fmt: skip
+INDEL_COLUMNS = [
+    "contig", "pos", "n_alleles", "pool", "ref", "allele", *MAPQ_COLUMNS,
+]  # fmt: skip
 FST_COLUMNS = ["contig", "pos", "n_alleles", "fst", *MAPQ_COLUMNS]
 
 
-def snp_frame(s: SiteStats, mapq_f: np.ndarray, mapq_m: np.ndarray) -> pd.DataFrame:
-    """Pool-specific SNPs: one row per (site, specific allele), with the sites' mean MAPQ."""
+def specific_frame(
+    s: SiteStats, mapq_f: np.ndarray, mapq_m: np.ndarray, columns: list[str] = SNP_COLUMNS
+) -> pd.DataFrame:
+    """Pool-specific alleles: one row per (site, specific allele), with the sites' mean MAPQ.
+
+    ``columns`` is ``SNP_COLUMNS``, or ``INDEL_COLUMNS``, which add the REF allele.
+    """
     rows = [
         pd.DataFrame(
             {
@@ -208,6 +256,7 @@ def snp_frame(s: SiteStats, mapq_f: np.ndarray, mapq_m: np.ndarray) -> pd.DataFr
                 "pos": s.pos[mask],
                 "n_alleles": s.n_alleles[mask],
                 "pool": pool,
+                "ref": s.alleles[mask, 0],
                 "allele": s.alleles[mask, k],
                 "mapq_female": mapq_f[mask],
                 "mapq_male": mapq_m[mask],
@@ -217,8 +266,8 @@ def snp_frame(s: SiteStats, mapq_f: np.ndarray, mapq_m: np.ndarray) -> pd.DataFr
         if mask.any()
     ]
     if not rows:
-        return pd.DataFrame(columns=SNP_COLUMNS)
-    return pd.concat(rows).sort_values("pos", kind="stable").reset_index(drop=True)
+        return pd.DataFrame(columns=columns)
+    return pd.concat(rows)[columns].sort_values("pos", kind="stable").reset_index(drop=True)
 
 
 def fst_frame(s: SiteStats, min_fst: float, mapq_f: np.ndarray, mapq_m: np.ndarray) -> pd.DataFrame:
@@ -304,6 +353,20 @@ def _pool_axes(
     return np.clip(load_f, 0.0, 1.0), np.clip(load_m, -1.0, 1.0), np.clip(share, 0.5, 1.0)
 
 
+def _indel_sums(
+    stats: SiteStats | None, starts: np.ndarray, ends: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Indel records used, female-specific and male-specific ones in each window."""
+    if stats is None:
+        zeros = np.zeros(len(starts))
+        return zeros, zeros, zeros
+    pos0 = stats.pos - 1
+    i, j = np.searchsorted(pos0, starts, "left"), np.searchsorted(pos0, ends, "left")
+    flags = (np.nan_to_num(stats.hb) > 0, stats.female_specific, stats.male_specific)
+    used, female, male = (c[j] - c[i] for c in (_cumsum0(x.astype(float)) for x in flags))
+    return used, female, male
+
+
 def window_frame(
     contig: str,
     lo: int,
@@ -317,6 +380,7 @@ def window_frame(
     mapq_m: BaseMapq | None = None,
     starts_end: int | None = None,
     kinds: RecordKinds | None = None,
+    indel_stats: SiteStats | None = None,
 ) -> pd.DataFrame:
     """Sliding windows of ``window_size`` every ``output_resolution`` bp over ``[lo, hi)``.
 
@@ -324,21 +388,26 @@ def window_frame(
     of a contig); their data and their end, clipped at ``hi``, still come from ``[lo, hi)``.
 
     ``depth_f``/``depth_m`` are per-base depths over ``[lo, hi)``. ``masked`` flags the bases
-    of ``[lo, hi)`` left out of depth and diversity; masked sites must already be absent from
+    of ``[lo, hi)`` left out of depth and heterozygosity; masked sites must already be absent from
     ``stats``. Fully masked windows are kept, with NaN statistics. ``mapq_f``/``mapq_m`` give
     the mean mapping quality over all read bases of the window's unmasked bases.
 
-    A pool's nucleotide diversity is its summed site heterozygosity divided by its callable
-    bases (read depth >= ``min_depth``), so bases without a VCF site count as invariant. The
-    window's ``n_callable_sites`` are the unmasked bases with that depth in at least one pool; it
-    is the denominator of the average heterozygosities, of the multiallelic proportion and of
-    the indel proportion. ``kinds`` classifies every VCF record of the range, whether or not it
-    is analysed: multiallelic SNPs and indels are counted on it, on the callable bases.
+    ``depth_f``/``depth_m`` give the depth columns. Callable bases count all the reads of
+    ``mapq_f``/``mapq_m`` when given, whatever their MAPQ.
+    The window's ``n_callable_sites`` are the unmasked bases with read depth >= ``min_depth`` in
+    at least one pool; it is the denominator of the average heterozygosities, of the multiallelic
+    proportion and of the indel proportion. ``kinds`` classifies every VCF record of the range,
+    whether or not it is analysed: multiallelic SNPs and indels are counted on it, on the
+    callable bases.
 
     ``prop_female_snps``/``prop_male_snps`` are the pool-specific SNP counts over
     ``n_sites_used``, and ``ratio_male_female_snps`` is ``male_snps / female_snps``; each is NaN
     when its denominator is 0. ``diff_female_male_snps`` is ``female_snps - male_snps``: 0 for no
     difference, negative for a male bias and positive for a female bias.
+
+    The ``*_indels`` columns are the same for the indels of ``indel_stats``, with the
+    proportions over ``n_indels_used``, the indel records used as ``n_sites_used`` counts the
+    SNP sites. Indels enter no other statistic.
     """
     starts =np.arange(lo, hi if starts_end is None else min(starts_end, hi), p.output_resolution)
     ends = np.minimum(starts + p.window_size, hi)
@@ -365,6 +434,7 @@ def window_frame(
 
     sum_hw, sum_hb, n_sites_used = wsum(hw), wsum(hb), wsum(nsite)
     female_snps, male_snps = wsum(sf), wsum(sm)
+    n_indels_used, female_indels, male_indels = _indel_sums(indel_stats, starts, ends)
     # SNP sites of the window left out of the statistics: below min depth, or no difference
     n_sites_dropped = (j - i) - n_sites_used
     pc1_female, pc1_male, pc1_var = _pool_axes(n_sites_used, *(wsum(x) for x in pca_sums))
@@ -382,7 +452,11 @@ def window_frame(
         flagged[inside] = bases[idx[inside]]
         return flagged
 
-    callable_any = ((depth_f >= p.min_depth) | (depth_m >= p.min_depth)) & ~masked
+    # callable bases count every read, as the VCF's AD does: sites are divided by these bases, so
+    # the minimum MAPQ of the depth must not apply
+    reads_f = depth_f if mapq_f is None else mapq_f.n_reads
+    reads_m = depth_m if mapq_m is None else mapq_m.n_reads
+    callable_any = ((reads_f >= p.min_depth) | (reads_m >= p.min_depth)) & ~masked
     n_callable_sites = base_sum(callable_any)
     on_callable = on_bases(callable_any)
 
@@ -406,6 +480,7 @@ def window_frame(
         return _ratio_or_nan(total, n_callable_sites)
 
     n_unmasked = base_sum(~masked)
+    n_callable_both = base_sum((reads_f >= p.min_depth) & (reads_m >= p.min_depth) & ~masked)
 
     def mean_depth(d: np.ndarray) -> np.ndarray:
         return _ratio_or_nan(base_sum(d * ~masked), n_unmasked)
@@ -422,13 +497,6 @@ def window_frame(
         n_reads = base_sum(mapq.n_reads * ~masked)
         return _ratio_or_nan(base_sum(mapq.n_multi * ~masked), n_reads)
 
-    def diversity(depth: np.ndarray, het: np.ndarray) -> np.ndarray:
-        callable_bases = (depth >= p.min_depth) & ~masked
-        n_callable = base_sum(callable_bases)
-        # numerator and denominator must cover the same bases: skip sites on uncallable ones
-        total = wsum(np.where(on_bases(callable_bases), np.nan_to_num(het), 0.0))
-        return _ratio_or_nan(total, n_callable)
-
     return pd.DataFrame(
         {
             "contig": contig,
@@ -444,14 +512,19 @@ def window_frame(
             "pc1_var": pc1_var,
             "avg_het_female": avg_het(het_f),
             "avg_het_male": avg_het(het_m),
-            "pi_female": diversity(depth_f, het_f),
-            "pi_male": diversity(depth_m, het_m),
             "female_snps": female_snps.astype(int),
             "male_snps": male_snps.astype(int),
             "prop_female_snps": _ratio_or_nan(female_snps, n_sites_used),
             "prop_male_snps": _ratio_or_nan(male_snps, n_sites_used),
             "ratio_male_female_snps": _ratio_or_nan(male_snps, female_snps),
             "diff_female_male_snps": (female_snps - male_snps).astype(int),
+            "n_indels_used": n_indels_used.astype(int),
+            "female_indels": female_indels.astype(int),
+            "male_indels": male_indels.astype(int),
+            "prop_female_indels": _ratio_or_nan(female_indels, n_indels_used),
+            "prop_male_indels": _ratio_or_nan(male_indels, n_indels_used),
+            "ratio_male_female_indels": _ratio_or_nan(male_indels, female_indels),
+            "diff_female_male_indels": (female_indels - male_indels).astype(int),
             "depth_female": mean_depth(depth_f),
             "depth_male": mean_depth(depth_m),
             "avg_mapq_female": mean_mapq(mapq_f),
@@ -463,6 +536,7 @@ def window_frame(
             "prop_indels": _ratio_or_nan(n_indels, n_callable_sites),
             "prop_multimap_female": prop_multimap(mapq_f),
             "prop_multimap_male": prop_multimap(mapq_m),
+            "n_callable_both": n_callable_both.astype(int),
         }
     )
 
@@ -498,27 +572,38 @@ def add_sex_linkage_score(windows: pd.DataFrame) -> pd.DataFrame:
 
     Four signals are each standardised against all windows with a robust z-score (median and MAD,
     so the sex-linked windows, a minority, barely move the reference): Fst, the absolute depth
-    log2 ratio, the density of pool-specific SNPs per callable base, and the absolute difference of
-    the pools' nucleotide diversity. Negative z-scores carry no sex signal and count as 0. The
-    score is the mean over the signals defined for the window (NaN when none is).
+    log2 ratio, and the densities of pool-specific SNPs and of pool-specific indels per callable
+    base. Negative z-scores carry no sex signal and count as 0. The score is the mean over the
+    signals defined for the window (NaN when none is).
 
     The sign tells the system: positive when the male pool carries the pool-specific SNPs (XY-like),
-    negative when the female pool does (ZW-like). With equal counts the lower male depth decides
-    (``depth_ratio_log2`` > 0), and the score is unsigned otherwise.
+    negative when the female pool does (ZW-like). With equal counts the depth decides: where one
+    pool nearly has no reads (``limited_pool``), the sign is that of the pool with the sequence.
+    So it is where the depths differ more than 4-fold. Otherwise the pool with the lower depth is
+    taken as hemizygous: positive when it is the male one (``depth_ratio_log2`` > 0), negative when
+    it is the female one. Without either, positive.
     """
     out = windows.copy()
-    with np.errstate(divide="ignore", invalid="ignore"):
-        density = (out["female_snps"] + out["male_snps"]) / out["n_callable_sites"]
-    signals = [
-        out["fst"],
-        out["depth_ratio_log2"].abs(),
-        density.replace([np.inf, -np.inf], np.nan),
-        (out["pi_female"] - out["pi_male"]).abs(),
-    ]
+    def density(kind: str) -> pd.Series:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            value = (out[f"female_{kind}"] + out[f"male_{kind}"]) / out["n_callable_sites"]
+        return value.replace([np.inf, -np.inf], np.nan)
+
+    signals = [out["fst"], out["depth_ratio_log2"].abs(), density("snps"), density("indels")]
     z = pd.concat([_robust_z(x).clip(lower=0) for x in signals], axis=1)
     score = z.mean(axis=1, skipna=True)
     snp_sign = np.sign(out["male_snps"] - out["female_snps"])
-    depth_sign = np.sign(out["depth_ratio_log2"]).fillna(0)
+    ratio = out["depth_ratio_log2"]
+    # hemizygosity halves the depth: beyond 4-fold, the sequence is that of the deeper pool
+    depth_sign = np.sign(ratio).where(~(ratio.abs() > 2), -np.sign(ratio)).fillna(0)
+    limited = pd.Series(
+        limited_pool(
+            out["rel_depth_female"].to_numpy(dtype=float),
+            out["rel_depth_male"].to_numpy(dtype=float),
+        ),
+        index=out.index,
+    )
+    depth_sign = limited.where(limited != 0, depth_sign)
     sign = snp_sign.where(snp_sign != 0, depth_sign)
     out["sex_linkage_score"] = score * np.where(sign == 0, 1, sign)
     return out
@@ -535,6 +620,8 @@ class Outputs:
     summary: Path
     dashboard_files: Path | None = None  # the BAM and VCF files, for pypsass-view
     sfs: Path | None = None  # the pool-model SFS, only with a pool size
+    sex_sites: Path | None = None  # unless --sex-model off
+    indels: Path | None = None  # the pool-specific indels
 
 
 def _names(names: Iterable[str]) -> str:
@@ -593,10 +680,12 @@ def write_qc_report(
     depths: pd.DataFrame,
     region: str | None,
     mask: Path | None = None,
+    sex_model: str | None = None,
 ) -> None:
     """Write the read counts of each pool and the mean depth of each analysed contig.
 
     Read counts always describe the whole BAM files; mean depth leaves out masked bases.
+    ``sex_model`` is the selected sex-linkage model, if one was selected from the data.
     """
     read_table = pd.DataFrame(
         [
@@ -622,6 +711,12 @@ def write_qc_report(
         read_table.to_csv(fh, sep="\t", index=False, float_format="%.2f", na_rep="NA")
         fh.write(f"\n## Mean depth per contig ({scope})\n")
         depths.to_csv(fh, sep="\t", index=False, float_format="%.6g", na_rep="NA")
+        if sex_model == "m0":
+            fh.write(
+                "\n## Sex-linkage model\n"
+                "No sex chromosome was selected genome-wide (lowest BIC). The window and site "
+                "posteriors only compare the types with each other: they are weak evidence.\n"
+            )
 
 
 def _remove_masked_sites(tables: dict[str, ContigCounts], bed: BedMask) -> dict[str, ContigCounts]:
@@ -661,7 +756,9 @@ def _read_site_tables(
         for t in read_vcf_counts(vcf, female_sample, male_sample, region, biallelic_snps)
     }
     # contigs with records only (no analysed site) that the BAM files lack are ignored
-    tables = {c: t for c, t in tables.items() if len(t) > 0 or c in lengths}
+    tables = {
+        c: t for c, t in tables.items() if len(t) > 0 or t.indels is not None or c in lengths
+    }
     unknown = set(tables) - set(lengths)
     if unknown:  # only reachable when the VCF header declares no contigs
         raise InputError(
@@ -902,6 +999,8 @@ class ChunkResult:
     snps: pd.DataFrame | None  # None when the chunk has no pool-specific SNP
     fst_sites: pd.DataFrame | None  # None when the chunk has no VCF site
     genome: GenomeSums
+    model: ModelSites | None = None  # sites of the sex model, None when off or without sites
+    indels: pd.DataFrame | None = None  # None when the chunk has no pool-specific indel
 
 
 def _chunk_tasks(
@@ -931,6 +1030,9 @@ def _chunk_tasks(
                 if counts.kinds is not None:
                     k0 = counts.kinds.pos - 1
                     sites.kinds = counts.kinds.subset((k0 >= c0) & (k0 < data_hi))
+                if counts.indels is not None:
+                    i0 = counts.indels.pos - 1
+                    sites.indels = counts.indels.subset((i0 >= c0) & (i0 < data_hi))
             tasks.append(ChunkTask(contig, c0, c1, data_hi, sites, bams, contig_bed, params))
     return tasks
 
@@ -949,7 +1051,7 @@ def _depth_sums(
 
 
 def _analyse_chunk(task: ChunkTask) -> ChunkResult:
-    """Windows, QC depth, read counts, pool-specific SNPs and Fst sites of one chunk."""
+    """Windows, QC depth, read counts, pool-specific SNPs and indels and Fst sites of one chunk."""
     contig, c0, c1, hi, params = task.contig, task.c0, task.c1, task.data_hi, task.params
     female, male = (
         scan_bam(bam, contig, c0, hi, params.min_map_quality, count_from=(c0, c1), io_threads=1)
@@ -958,19 +1060,34 @@ def _analyse_chunk(task: ChunkTask) -> ChunkResult:
     kinds = task.counts.kinds if task.counts is not None else None
     counts = task.counts if task.counts is not None and len(task.counts) > 0 else None
     stats = site_stats(counts, params) if counts is not None else None
-    masked = task.bed.bases(contig, c0, hi) if task.bed is not None else np.zeros(hi - c0, bool)
+    indels = task.counts.indels if task.counts is not None else None
+    indel_stats = site_stats(indels, params) if indels is not None and len(indels) else None
+    masked =task.bed.bases(contig, c0, hi) if task.bed is not None else np.zeros(hi - c0, bool)
     windows = window_frame(
         contig, c0, hi, stats, female.depth, male.depth, params, masked,
-        female.mapq, male.mapq, starts_end=c1, kinds=kinds,
+        female.mapq, male.mapq, starts_end=c1, kinds=kinds, indel_stats=indel_stats,
     )  # fmt: skip
+    specific_indels = None
+    if indel_stats is not None:
+        mapqs = (site_mapq(indel_stats.pos, c0, pool.mapq) for pool in (female, male))
+        frame = specific_frame(indel_stats, *mapqs, INDEL_COLUMNS)
+        frame = frame[frame["pos"] <= c1].reset_index(drop=True)
+        specific_indels = frame if len(frame) > 0 else None
     depth = _depth_sums(c1 - c0, masked, female.depth, male.depth)
     reads = (female.reads, male.reads)
     sorted_counts = counts.sorted() if counts is not None else None  # the order of ``stats``
     genome = genome_sums(sorted_counts, stats, kinds, c1, params)
     if stats is None:
-        return ChunkResult(windows, depth, reads, snps=None, fst_sites=None, genome=genome)
+        return ChunkResult(
+            windows, depth, reads, snps=None, fst_sites=None, genome=genome,
+            indels=specific_indels,
+        )  # fmt: skip
     sites_f, sites_m = site_mapq(stats.pos, c0, female.mapq), site_mapq(stats.pos, c0, male.mapq)
-    snps = snp_frame(stats, sites_f, sites_m)
+    snps = specific_frame(stats, sites_f, sites_m)
+    model = None
+    if params.sex_model != "off" and sorted_counts is not None:
+        model = model_sites(sorted_counts, params.min_depth, params.min_minor_reads)
+        model = model.subset(model.pos <= c1)
     fst_sites = fst_frame(stats, params.min_fst, sites_f, sites_m)
     # the sites beyond c1 belong to the next chunk; they were only needed for this one's windows
     snps = snps[snps["pos"] <= c1].reset_index(drop=True)
@@ -983,6 +1100,8 @@ def _analyse_chunk(task: ChunkTask) -> ChunkResult:
         snps=snps if len(snps) > 0 else None,
         fst_sites=fst_sites,
         genome=genome,
+        model=model,
+        indels=specific_indels,
     )
 
 
@@ -1079,6 +1198,7 @@ def _output_paths(output_dir: Path, plot: bool) -> Outputs:
     return Outputs(
         windows=output_dir / "windows.tsv",
         snps=output_dir / "pool_specific_snps.tsv",
+        indels=output_dir / "pool_specific_indels.tsv",
         fst_sites=output_dir / "fst_sites.tsv",
         figures=output_dir / "figure" if plot else None,
         dashboard=output_dir / DASHBOARD_NAME if plot else None,
@@ -1086,6 +1206,19 @@ def _output_paths(output_dir: Path, plot: bool) -> Outputs:
         summary=output_dir / "summary.json",
         dashboard_files=output_dir / FILES_NAME if plot else None,
     )
+
+
+def _contig_sites(tasks: list[ChunkTask], results: list[ChunkResult]) -> list[ModelSites]:
+    """The sex-model sites of each contig, joined from its chunks (in position order)."""
+    parts: dict[str, list[ModelSites]] = {}
+    for task, result in zip(tasks, results, strict=True):
+        if result.model is not None and len(result.model):
+            parts.setdefault(task.contig, []).append(result.model)
+    names = ("pos", "allele_a", "allele_b", "kf", "nf", "km", "nm")
+    return [
+        ModelSites(contig, *(np.concatenate([getattr(m, n) for m in own]) for n in names))
+        for contig, own in parts.items()
+    ]
 
 
 def _write_tsv(table: pd.DataFrame, path: Path) -> None:
@@ -1114,7 +1247,7 @@ def _render_graphics(
     if out.dashboard is not None:
         try:
             render_dashboard(
-                out.windows, out.snps, out.fst_sites, bounds, out.dashboard,
+                out.windows, out.snps, out.indels, out.fst_sites, bounds, out.dashboard,
                 igv=igv, summary=summary,
             )  # fmt: skip
         except InputError as exc:
@@ -1244,6 +1377,7 @@ def run_analysis(
         add_relative_depth(pd.concat([r.windows for r in results], ignore_index=True))
     )
     snps = _concat_or_empty([r.snps for r in results if r.snps is not None], SNP_COLUMNS)
+    indels = _concat_or_empty([r.indels for r in results if r.indels is not None], INDEL_COLUMNS)
     fst_sites = _concat_or_empty(
         [r.fst_sites for r in results if r.fst_sites is not None], FST_COLUMNS
     )
@@ -1252,6 +1386,15 @@ def run_analysis(
         previous = depth.get(task.contig)
         depth[task.contig] = result.depth if previous is None else previous + result.depth
     depth_rows = pd.DataFrame([sums.row(contig) for contig, sums in depth.items()])
+    sex = None
+    if params.sex_model != "off":
+        if region:
+            log.warning(
+                "sex model with --region: depths are relative to the median of the region, "
+                "not of the genome, so the depth and integrated posteriors may be wrong"
+            )
+        sex = run_sex_models(windows, _contig_sites(tasks, results), params.sex_options())
+        windows = sex.windows
     genome = results[0].genome
     for result in results[1:]:
         genome = genome + result.genome
@@ -1265,14 +1408,23 @@ def run_analysis(
 
     output_dir.mkdir(parents=True, exist_ok=True)
     out = _output_paths(output_dir, plot)
+    if sex is not None:
+        summary["sex_model"] = sex.summary
+        sex_sites = output_dir / "sex_model_sites.tsv"
+        out = replace(out, sex_sites=sex_sites)
+        _write_tsv(sex.sites, sex_sites)
     sfs = pool_sfs_table(summary)
     if not sfs.empty:
         out = replace(out, sfs=output_dir / "sfs.tsv")
         _write_tsv(sfs, out.sfs)
     _write_tsv(windows, out.windows)
     _write_tsv(snps, out.snps)
+    _write_tsv(indels, out.indels)
     _write_tsv(fst_sites, out.fst_sites)
-    write_qc_report(out.qc, reads, depth_rows, region, mask)
+    selected = None
+    if sex is not None and params.sex_model == "auto":
+        selected = sex.summary.get("selected")
+    write_qc_report(out.qc, reads, depth_rows, region, mask, selected)
     out.summary.write_text(json.dumps(summary, indent=1))
     if out.dashboard_files is not None:
         write_dashboard_files(out.dashboard_files, female_bam, male_bam, vcf)
