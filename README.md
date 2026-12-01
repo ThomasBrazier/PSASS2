@@ -449,7 +449,8 @@ lower female depth a negative one. The score is positive when neither says anyth
 pyPSASS fits a probabilistic model of sex-linkage to the two pools, adapted from SDpop (Käfer et al.
 2021). The full method is in [`modelling_sex_linked_sites.md`](modelling_sex_linked_sites.md), and an
 illustrated explanation with the simulation results in [`docs/sex_model.html`](docs/sex_model.html)
-(open it in a browser). Three posteriors are given for XY and for ZW linkage, as dashboard tracks
+(open it in a browser). For a step-by-step explanation of the goal, method and drawbacks of each
+step, see [`docs/sex_model_explained.md`](docs/sex_model_explained.md). Three posteriors are given for XY and for ZW linkage, as dashboard tracks
 (`posterior_frequency`, `posterior_depth`, `posterior_integrated`):
 
 | Columns of `windows.tsv` | Model |
