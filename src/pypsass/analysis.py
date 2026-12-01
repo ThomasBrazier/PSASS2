@@ -35,6 +35,7 @@ from .progress import Progress
 from .segregation import FREQ_BINS, frequency_histogram, psass_bands, segregation_summary
 from .sexmodel import FitOptions, ModelSites, PoolModel, model_sites
 from .sexrun import SexOptions, run_sex_models
+from .sexsystem import infer_sex_system
 from .vcf import read_vcf_counts, vcf_contigs
 from .view import DASHBOARD_NAME, FILES_NAME, write_dashboard_files
 
@@ -48,6 +49,7 @@ class Params:
     """Analysis parameters (defaults follow PSASS)."""
 
     min_depth: int = 10
+    indel_size_weight: str = "off"  # on: a specific indel counts its size in bp
     window_size: int = 100_000
     output_resolution: int = 10_000
     freq_het: float = 0.5
@@ -71,10 +73,13 @@ class Params:
     min_model_sites: int = 5
     posterior_threshold: float = 0.5  # calibrated on simulated null windows
     bootstrap: int = 0
+    sex_min_block: int | None = None  # None: twice the window size
 
     def __post_init__(self) -> None:
         if self.min_depth < 2:
             raise InputError("--min-depth must be at least 2")
+        if self.indel_size_weight not in ("off", "on"):
+            raise InputError("--indel-size-weight must be off or on")
         if self.window_size < 1 or self.output_resolution < 1:
             raise InputError("--window-size and --output-resolution must be positive")
         if self.output_resolution > self.window_size:
@@ -122,6 +127,8 @@ class Params:
             raise InputError("--posterior-threshold must be between 0.5 and 1")
         if self.bootstrap < 0:
             raise InputError("--bootstrap must not be negative")
+        if self.sex_min_block is not None and self.sex_min_block < 1:
+            raise InputError("--sex-min-block must be positive")
 
     def sex_options(self) -> SexOptions:
         return SexOptions(
@@ -234,12 +241,33 @@ def site_stats(counts: ContigCounts, p: Params) -> SiteStats:
 
 MAPQ_COLUMNS = ["mapq_female", "mapq_male"]
 SNP_COLUMNS = [
-    "contig", "pos", "n_alleles", "pool", "allele", *MAPQ_COLUMNS,
-]  # fmt: skip
-INDEL_COLUMNS = [
     "contig", "pos", "n_alleles", "pool", "ref", "allele", *MAPQ_COLUMNS,
 ]  # fmt: skip
+INDEL_COLUMNS = [
+    "contig", "pos", "n_alleles", "pool", "ref", "allele", "size", *MAPQ_COLUMNS,
+]  # fmt: skip
 FST_COLUMNS = ["contig", "pos", "n_alleles", "fst", *MAPQ_COLUMNS]
+
+
+def specific_sizes(s: SiteStats) -> dict[tuple[str, int], np.ndarray]:
+    """The size in bp of each pool-specific allele of indel records, 0 where it is not specific.
+
+    The size is the length difference between the allele and its partner, the most-read other
+    allele of the pool where it is heterozygous, and at least 1. The length difference to REF would
+    not do: the specific allele is often REF itself, the one the X (or Z) carries. A partner that
+    is not a sequence (``*``, symbolic) gives 1.
+    """
+    sizes = {key: np.zeros(len(s.pos), dtype=np.int64) for key in s.spec}
+    for (pool, k), mask in s.spec.items():
+        rows = np.flatnonzero(mask)
+        others = np.array((s.freq_f if pool == "female" else s.freq_m)[rows])
+        others[:, k] = -1
+        partner = others.argmax(axis=1)
+        for row, other, freq in zip(rows, partner, others.max(axis=1), strict=True):
+            allele, mate = s.alleles[row, k], s.alleles[row, other]
+            sequences = freq > 0 and set(allele + mate) <= set("ACGTN")
+            sizes[pool, k][row] = max(1, abs(len(allele) - len(mate))) if sequences else 1
+    return sizes
 
 
 def specific_frame(
@@ -247,8 +275,10 @@ def specific_frame(
 ) -> pd.DataFrame:
     """Pool-specific alleles: one row per (site, specific allele), with the sites' mean MAPQ.
 
-    ``columns`` is ``SNP_COLUMNS``, or ``INDEL_COLUMNS``, which add the REF allele.
+    ``columns`` is ``SNP_COLUMNS``, or ``INDEL_COLUMNS``, which add the size of the specific
+    allele (see :func:`specific_sizes`).
     """
+    sizes = specific_sizes(s) if "size" in columns else None
     rows = [
         pd.DataFrame(
             {
@@ -260,6 +290,7 @@ def specific_frame(
                 "allele": s.alleles[mask, k],
                 "mapq_female": mapq_f[mask],
                 "mapq_male": mapq_m[mask],
+                **({} if sizes is None else {"size": sizes[pool, k][mask]}),
             }
         )
         for (pool, k), mask in s.spec.items()
@@ -354,17 +385,28 @@ def _pool_axes(
 
 
 def _indel_sums(
-    stats: SiteStats | None, starts: np.ndarray, ends: np.ndarray
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Indel records used, female-specific and male-specific ones in each window."""
+    stats: SiteStats | None, starts: np.ndarray, ends: np.ndarray, size_weight: bool
+) -> tuple[np.ndarray, ...]:
+    """Indel records of each window: used, female-specific and male-specific ones, then the
+    female and male counts to report.
+
+    The first three count records. The reported counts are the same, or with ``size_weight`` the
+    sum of the records' sizes: a record counts once per pool, with the largest size of its
+    specific alleles.
+    """
     if stats is None:
         zeros = np.zeros(len(starts))
-        return zeros, zeros, zeros
+        return zeros, zeros, zeros, zeros, zeros
     pos0 = stats.pos - 1
     i, j = np.searchsorted(pos0, starts, "left"), np.searchsorted(pos0, ends, "left")
-    flags = (np.nan_to_num(stats.hb) > 0, stats.female_specific, stats.male_specific)
-    used, female, male = (c[j] - c[i] for c in (_cumsum0(x.astype(float)) for x in flags))
-    return used, female, male
+    flags = [np.nan_to_num(stats.hb) > 0, stats.female_specific, stats.male_specific]
+    if size_weight:
+        sizes = specific_sizes(stats)
+        for pool in ("female", "male"):
+            own = [size for (name, _), size in sizes.items() if name == pool]
+            flags.append(np.max(own, axis=0))
+    sums = [c[j] - c[i] for c in (_cumsum0(x.astype(float)) for x in flags)]
+    return tuple(sums) if size_weight else (*sums, sums[1], sums[2])
 
 
 def window_frame(
@@ -407,7 +449,9 @@ def window_frame(
 
     The ``*_indels`` columns are the same for the indels of ``indel_stats``, with the
     proportions over ``n_indels_used``, the indel records used as ``n_sites_used`` counts the
-    SNP sites. Indels enter no other statistic.
+    SNP sites. Indels enter no other statistic. With ``indel_size_weight`` on, ``female_indels``,
+    ``male_indels`` and their ratio and difference sum the sizes of the specific indels (bp); the
+    proportions still count records.
     """
     starts =np.arange(lo, hi if starts_end is None else min(starts_end, hi), p.output_resolution)
     ends = np.minimum(starts + p.window_size, hi)
@@ -434,7 +478,9 @@ def window_frame(
 
     sum_hw, sum_hb, n_sites_used = wsum(hw), wsum(hb), wsum(nsite)
     female_snps, male_snps = wsum(sf), wsum(sm)
-    n_indels_used, female_indels, male_indels = _indel_sums(indel_stats, starts, ends)
+    n_indels_used, female_records, male_records, female_indels, male_indels = _indel_sums(
+        indel_stats, starts, ends, p.indel_size_weight == "on"
+    )
     # SNP sites of the window left out of the statistics: below min depth, or no difference
     n_sites_dropped = (j - i) - n_sites_used
     pc1_female, pc1_male, pc1_var = _pool_axes(n_sites_used, *(wsum(x) for x in pca_sums))
@@ -521,8 +567,8 @@ def window_frame(
             "n_indels_used": n_indels_used.astype(int),
             "female_indels": female_indels.astype(int),
             "male_indels": male_indels.astype(int),
-            "prop_female_indels": _ratio_or_nan(female_indels, n_indels_used),
-            "prop_male_indels": _ratio_or_nan(male_indels, n_indels_used),
+            "prop_female_indels": _ratio_or_nan(female_records, n_indels_used),
+            "prop_male_indels": _ratio_or_nan(male_records, n_indels_used),
             "ratio_male_female_indels": _ratio_or_nan(male_indels, female_indels),
             "diff_female_male_indels": (female_indels - male_indels).astype(int),
             "depth_female": mean_depth(depth_f),
@@ -681,11 +727,13 @@ def write_qc_report(
     region: str | None,
     mask: Path | None = None,
     sex_model: str | None = None,
+    sex_system: dict[str, Any] | None = None,
 ) -> None:
     """Write the read counts of each pool and the mean depth of each analysed contig.
 
     Read counts always describe the whole BAM files; mean depth leaves out masked bases.
-    ``sex_model`` is the selected sex-linkage model, if one was selected from the data.
+    ``sex_model`` is the selected sex-linkage model, if one was selected from the data, and
+    ``sex_system`` the verdict of :func:`infer_sex_system`, unless ``--sex-model off``.
     """
     read_table = pd.DataFrame(
         [
@@ -711,6 +759,17 @@ def write_qc_report(
         read_table.to_csv(fh, sep="\t", index=False, float_format="%.2f", na_rep="NA")
         fh.write(f"\n## Mean depth per contig ({scope})\n")
         depths.to_csv(fh, sep="\t", index=False, float_format="%.6g", na_rep="NA")
+        if sex_system is not None:
+            fh.write(
+                "\n## Sex system\n"
+                f"system\t{sex_system['system']}\n"
+                f"genome_sex\t{sex_system['genome_sex']}\n"
+                f"reference_sex\t{sex_system['reference_sex'] or 'NA'}\n"
+                f"support\t{','.join(sex_system['support']) or 'NA'}\n"
+                f"reason\t{sex_system['reason']}\n"
+            )
+            for note in sex_system["notes"]:
+                fh.write(f"note\t{note}\n")
         if sex_model == "m0":
             fh.write(
                 "\n## Sex-linkage model\n"
@@ -1318,6 +1377,7 @@ def build_summary(
             "usable": genome.n_usable,
         },
         "min_depth": params.min_depth,
+        "indel_size_weight": params.indel_size_weight,
         "sfs_samples": params.sfs_samples,
         "min_alternate_count": params.min_alternate_count,
         "min_alternate_fraction": params.min_alternate_fraction,
@@ -1399,6 +1459,7 @@ def run_analysis(
     for result in results[1:]:
         genome = genome + result.genome
     summary = build_summary(reads, depth_rows, genome, params)
+    summary["biallelic_snps"] = biallelic_snps
     summary["segregation"] = segregation_summary(
         genome.freq_hist,
         windows["rel_depth_female"].to_numpy(dtype=float),
@@ -1410,6 +1471,18 @@ def run_analysis(
     out = _output_paths(output_dir, plot)
     if sex is not None:
         summary["sex_model"] = sex.summary
+        verdict = infer_sex_system(
+            windows,
+            sex.summary,
+            params.sex_min_block or 2 * params.window_size,
+            params.posterior_threshold,
+            region,
+        )
+        summary["sex_system"] = verdict
+        log.info(
+            "sex system: %s, reference genome %s (%s)",
+            verdict["system"], verdict["genome_sex"], verdict["reason"],
+        )  # fmt: skip
         sex_sites = output_dir / "sex_model_sites.tsv"
         out = replace(out, sex_sites=sex_sites)
         _write_tsv(sex.sites, sex_sites)
@@ -1424,7 +1497,9 @@ def run_analysis(
     selected = None
     if sex is not None and params.sex_model == "auto":
         selected = sex.summary.get("selected")
-    write_qc_report(out.qc, reads, depth_rows, region, mask, selected)
+    write_qc_report(
+        out.qc, reads, depth_rows, region, mask, selected, summary.get("sex_system")
+    )
     out.summary.write_text(json.dumps(summary, indent=1))
     if out.dashboard_files is not None:
         write_dashboard_files(out.dashboard_files, female_bam, male_bam, vcf)

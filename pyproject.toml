@@ -16,12 +16,13 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ThomasBrazier/pyPSASS"
-Repository = "https://github.com/ThomasBrazier/pyPSASS"
+Homepage = "https://github.com/ThomasBrazier/PSASS2"
+Repository = "https://github.com/ThomasBrazier/PSASS2"
 
 [project.scripts]
 pypsass = "pypsass.cli:main"
 pypsass-view = "pypsass.view:main"
+pypsass-hypotheses = "pypsass.hypotheses:main"
 
 [dependency-groups]
 dev = [

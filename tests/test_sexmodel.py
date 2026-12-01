@@ -226,6 +226,7 @@ def test_joint_classes_cover_every_depth_class():
         {"min_model_sites": 0},
         {"posterior_threshold": 0.2},
         {"bootstrap": -1},
+        {"sex_min_block": 0},
     ],
 )
 def test_sex_model_parameters_are_checked(values):
@@ -297,6 +298,12 @@ def test_synthetic_genome_is_recovered(synthetic):
     assert summary["selected"] == system
     assert summary["models"][system]["delta_bic"] < -10
     assert summary["bootstrap"]["delta_bic"][system]["p_value"] == pytest.approx(1 / 3)
+    # the reference of the synthetic genome holds only the X (Z)
+    verdict = json.loads(out.summary.read_text())["sex_system"]
+    assert verdict["system"] == system.upper()
+    assert verdict["genome_sex"] == "homogametic"
+    assert verdict["reference_sex"] == {"xy": "female", "zw": "male"}[system]
+    assert f"system\t{system.upper()}" in out.qc.read_text()
     sites = pd.read_csv(out.sex_sites, sep="\t")
     assert {"contig", "pos", "post_auto", "post_xy", "post_zw", "best_subtype"} <= set(sites)
     assert len(sites) == summary["n_sites"]
@@ -327,9 +334,15 @@ def test_limited_contig_with_mismapped_reads(system, call, tmp_path):
             tmp_path / str(min_map_quality), params, plot=False, progress=False,
         )  # fmt: skip
         windows = pd.read_csv(out.windows, sep="\t")
+        verdicts[min_map_quality] = json.loads(out.summary.read_text())["sex_system"]
         return windows[windows["contig"] == "chrB"]["sex_call"]
 
+    verdicts = {}
     assert (calls(20) == call).mean() > 0.9
+    # sex-limited sequence in the reference: it is that of the heterogametic sex
+    assert verdicts[20]["system"] == system.upper()
+    assert verdicts[20]["genome_sex"] == "heterogametic"
+    assert verdicts[20]["reference_sex"] == {"xy": "male", "zw": "female"}[system]
     # without the filter, the mismapped reads fill in the depth of the pool lacking the sequence
     assert (calls(0) == call).mean() < 0.1
 
@@ -345,3 +358,5 @@ def test_one_system_only_and_off(synthetic):
     assert off.sex_sites is None
     assert not [c for c in pd.read_csv(off.windows, sep="\t") if c.startswith("post_")]
     assert "sex_model" not in json.loads(off.summary.read_text())
+    assert "sex_system" not in json.loads(off.summary.read_text())
+    assert "## Sex system" not in off.qc.read_text()

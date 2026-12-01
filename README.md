@@ -15,7 +15,7 @@ pyPSASS needs Python >= 3.11. The figures and dashboard also need R, which pip c
 recommended route is a conda environment with everything in it (latest version from GitHub):
 
 ```bash
-micromamba env create -f https://raw.githubusercontent.com/ThomasBrazier/pyPSASS/main/environment.yml
+micromamba env create -f https://raw.githubusercontent.com/ThomasBrazier/PSASS2/main/environment.yml
 micromamba activate pypsass
 pypsass --help
 ```
@@ -23,13 +23,13 @@ pypsass --help
 Analysis only, without R (run with `--no-plot`):
 
 ```bash
-pipx install git+https://github.com/ThomasBrazier/pyPSASS.git
+pipx install git+https://github.com/ThomasBrazier/PSASS2.git
 ```
 
 Update to the latest version:
 
 ```bash
-pip install --upgrade --force-reinstall --no-deps git+https://github.com/ThomasBrazier/pyPSASS.git
+pip install --upgrade --force-reinstall --no-deps git+https://github.com/ThomasBrazier/PSASS2.git
 ```
 
 Without R and its packages (ggplot2, patchwork, sgtr, circlize, plotly, jsonlite), `pypsass` stops at
@@ -65,6 +65,7 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 | `--mask` | none | BED file (0-based, half-open) of regions excluded from the whole analysis |
 | `--biallelic-snps` | off | keep only SNPs with exactly one ALT allele; multiallelic sites are dropped |
 | `--min-depth` | 10 | minimum depth in **both** pools for a site to be used (at least 2) |
+| `--indel-size-weight` | `off` | `on`: a [pool-specific indel](#pool-specific-indels) counts as many sites as its size in bp |
 | `--window-size` | 100000 | window size (bp) |
 | `--output-resolution` | 10000 | distance between window starts (bp); must not exceed `--window-size` |
 | `--freq-het`, `--range-het` | 0.5, 0.15 | frequency (± range) of an allele in the pool that carries it heterozygously; `--range-het MIN,MAX` gives the frequency interval itself and `--freq-het` is then unused |
@@ -84,6 +85,7 @@ whose ALT field holds exactly one allele are kept (judged on the VCF, not on whi
 | `--min-model-sites` | 5 | sites a window needs for a frequency posterior |
 | `--posterior-threshold` | 0.5 | posterior above which a window is called in `sex_call` |
 | `--bootstrap` | 0 | parametric bootstrap replicates under the no-sex-chromosome model |
+| `--sex-min-block` | 2 × `--window-size` | bp a run of consecutive windows must span to count for the [sex system](#sex-system) |
 | `--no-plot` | | skip the figures and dashboard (no R needed) |
 | `-t`, `--threads` | 1 | processes analysing chunks of the contigs in parallel (see below) |
 | `--no-progress` | | do not show the progress of the analysis |
@@ -124,10 +126,12 @@ log), a line is logged every 5% instead.
   chromosomes frequency proportion n_sites`. `spectrum` is `folded` (`copies` of the minor allele) or
   `unfolded` (of the ALT allele), `frequency` is `copies / chromosomes`, and `n_sites` is the number
   of sites used for the pool.
+- the [sex system](#sex-system), unless `--sex-model off`: in `summary.json` (`sex_system`), `qc_report.txt`
+  and the dashboard's **Summary** sheet.
 - `sex_model_sites.tsv`: one row per site of the [sex-linkage model](#sex-linkage-model), unless
   `--sex-model off`.
-- `pool_specific_snps.tsv`: `contig pos n_alleles pool allele mapq_female mapq_male`.
-- `pool_specific_indels.tsv`: `contig pos n_alleles pool ref allele mapq_female mapq_male` of the
+- `pool_specific_snps.tsv`: `contig pos n_alleles pool ref allele mapq_female mapq_male`.
+- `pool_specific_indels.tsv`: `contig pos n_alleles pool ref allele size mapq_female mapq_male` of the
   [pool-specific indels](#pool-specific-indels); the MAPQ is that of the record's position.
 - `fst_sites.tsv`: `contig pos n_alleles fst mapq_female mapq_male` for sites with Fst ≥ `--min-fst`.
 
@@ -351,6 +355,24 @@ indel records of the window with enough depth in both pools and a difference bet
 enter `sex_linkage_score` but no other statistic (not Fst, heterozygosity, the PCA, the SFS or the
 sex-linkage model).
 
+By default each indel counts as one site. With `--indel-size-weight on`, it counts its size in bp, so
+a 10 bp indel counts as 10 sites:
+
+- **Size.** The length difference between the specific allele and its partner, the most-read other
+  allele of the pool where the specific allele is heterozygous, and at least 1. REF is often the
+  specific allele (the one the X or Z carries): with a 10 bp deletion on the Y, REF is male-specific and
+  counts 10. A partner that is not a sequence (`*`, symbolic) gives 1. `size` in
+  `pool_specific_indels.tsv` gives it for each row, with or without the option.
+- **Once per record.** A record with several specific alleles in a pool counts the largest size.
+- **Weighted:** `female_indels`, `male_indels`, `diff_female_male_indels`,
+  `ratio_male_female_indels` and, through the indel density, `sex_linkage_score`. The score leaves a
+  signal without spread out: where most windows have no specific indel, weighting does not change it.
+- **Not weighted:** `n_indels_used`, `prop_female_indels` and `prop_male_indels` (record counts, so a
+  proportion stays at most 1), `n_indels` and `prop_indels`, the SNP columns, the sex-linkage model and
+  the sex system.
+- **Caution.** A few long indels can dominate a window, and `AD` is least reliable for long indels:
+  compare runs with the option off and on. There is no size cap.
+
 Read these counts with more caution than the SNP ones: `AD` of an indel is less reliable, as reads
 that end near it often align without the gap and so count for REF.
 
@@ -453,6 +475,98 @@ Read the posteriors with these points in mind:
   estimated from the data.
 - The model assumes both pools come from one population, and the depth model that most of the genome is
   autosomal. With `--region` the depth median is that of the region.
+
+### Sex system
+
+After the sex-linkage models, one verdict is given for the run:
+
+| Result | Values |
+|---|---|
+| `system` | `XY`, `ZW`, `none`, `ambiguous` |
+| `genome_sex` | `heterogametic` (the reference holds Y or W sequence), `homogametic` (X or Z only), `undetermined` |
+| `reference_sex` | `male`, `female` or null: XY heterogametic and ZW homogametic are male, the other two female |
+
+It rests on **blocks**: runs of consecutive windows of one contig spanning at least `--sex-min-block` bp.
+There are three kinds per system: sex-limited depth (`depth_class` `y_specific` / `w_specific`), hemizygous
+depth (`x_hemi` / `z_hemi`) and frequencies (`post_freq_xy` / `post_freq_zw` of at least
+`--posterior-threshold`). The **genome-wide model** supports a system when BIC selects it on all sites, its
+ΔBIC is also negative on the thinned sites and, with `--bootstrap` of at least 20, its p-value is below 0.05.
+A system with a block or this support is a candidate:
+
+1. Both XY and ZW are candidates: `ambiguous`.
+2. One candidate, with a depth block, or with the support of the genome-wide model: that system.
+3. One candidate with frequency blocks only: `ambiguous`.
+4. No candidate, but BIC selects a system on all sites: `ambiguous`.
+5. Otherwise: `none`.
+
+The reference is `heterogametic` with a sex-limited block, and `homogametic` with hemizygous blocks and no
+sex-limited one. Otherwise, and without a called system, it is `undetermined`. `summary.json` also lists the
+reason, notes, the block lengths of each system and the blocks themselves (`regions`).
+
+Read the verdict with these points in mind:
+
+- A call without the support of the genome-wide model carries a note. With sex-limited depth, that note
+  says that **a B chromosome limited to one sex looks the same as Y or W sequence**.
+- `reference_sex` describes the assembled sequence, not the sequenced individual: one haplotype of a male
+  may hold only the X.
+- The result depends on `--sex-min-block`. On the datasets it was set on, blocks of one window (equal to
+  `--window-size`) let noise support both systems. The default was chosen on those same data and was not
+  validated on independent ones.
+- Contigs shorter than `--sex-min-block` never count, so fragmented assemblies lose power.
+- With `--sex-model xy` or `zw`, frequencies only test that system. With `--region` the system is not
+  inferred (`ambiguous`).
+
+### Hypothesis-driven sex linkage
+
+An optional step to compare mutually exclusive segregation hypotheses across two haplotype assemblies.
+Map the pools to each assembly, call variants separately, run `pypsass` on each as usual, then set the
+two finished runs side by side with `pypsass-hypotheses`:
+
+```bash
+pypsass ... -o results-hap1   # reads mapped to Hap1
+pypsass ... -o results-hap2   # reads mapped to Hap2
+pypsass-hypotheses --hap1 results-hap1 --hap2 results-hap2 -o hypotheses
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--hap1`, `--hap2` | | output directories of the two runs |
+| `-o`, `--output-dir` | `pypsass_hypotheses` | output directory |
+| `--window-size`, `--step` | 10000, 1000 | windows of the counts (bp), independent of those of the runs |
+| `--min-contig-length` | 0 | leave out shorter contigs, e.g. to keep the assembled chromosomes only |
+| `--no-plot` | | write the tables only (no R needed) |
+
+| Hypothesis | The reference is | Female pool | Male pool | Pool-specific SNP |
+|---|---|---|---|---|
+| Z | the Z | heterozygous | homozygous REF | female-specific, allele = REF |
+| W | the W | heterozygous | homozygous ALT | female-specific, allele ≠ REF |
+| X | the X | homozygous REF | heterozygous | male-specific, allele = REF |
+
+"Heterozygous" and "homozygous" are the frequency bands of `--freq-het` and `--freq-hom`, and sites pass
+`--min-depth`, `--mask` and `--biallelic-snps` as for the other statistics. A position counts at most
+once per hypothesis.
+
+It reads `pool_specific_snps.tsv`, `windows.tsv` (for the analysed contigs) and `summary.json` of each
+run, and writes:
+
+- `hypotheses_by_contig.tsv`: `assembly contig length hypothesis snps snps_per_mb`;
+- `hypothesis_windows.tsv`: `assembly contig start end z_snps w_snps x_snps`, only windows with a count;
+- `hypotheses.jpeg` / `.rds`: Z, W and X by row (A-C Hap1, D-F Hap2), with a shared y-axis.
+
+The two runs must have the same frequency bands, `--min-depth` and `--biallelic-snps`. Runs of versions
+that did not write the `ref` column of `pool_specific_snps.tsv` must be run again.
+
+Reading a dense cluster, with a female reference:
+
+| Cluster | Reading |
+|---|---|
+| Z in one haplotype, W on the homologous chromosome of the other | ZW system; the haplotype with the **W** cluster carries the W |
+| X in both | XY system |
+| none | no sex chromosome detectable this way |
+
+No system is called: compare the panels. Limits: only regions where reads of both gametologs map are
+seen, so old, diverged strata are missed (see the depth ratio). REF must be the allele of the mapped
+assembly. With a male reference, a Y haplotype would need a fourth hypothesis, which is not counted.
 
 ### Window PCA: `pc1_female`, `pc1_male` and `pc1_var`
 

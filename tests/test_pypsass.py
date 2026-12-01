@@ -9,12 +9,15 @@ import pytest
 
 import pypsass.analysis
 from pypsass.analysis import (
+    INDEL_COLUMNS,
     Params,
     add_sex_linkage_score,
     check_same_contigs,
     run_analysis,
     sfs_projection,
     site_stats,
+    specific_frame,
+    specific_sizes,
     window_frame,
 )
 from pypsass.bam import (
@@ -27,7 +30,7 @@ from pypsass.bam import (
     scan_bam,
 )
 from pypsass.cli import build_parser, frequency_range, main
-from pypsass.counts import InputError
+from pypsass.counts import ContigCounts, InputError
 from pypsass.mask import BedMask
 from pypsass.progress import Progress
 from pypsass.vcf import read_vcf_counts
@@ -738,8 +741,8 @@ def test_mapq_outputs(bams, pool_vcf, tmp_path):
     assert np.isnan(snps.set_index("pos").loc[30, "mapq_female"])  # no female read at pos 30
     # NA keeps its format although chr2 has no pool-specific SNP
     lines = out.snps.read_text().splitlines()
-    assert "chr1\t5\t2\tfemale\tA\t32.5\t60" in lines
-    assert "chr1\t30\t3\tfemale\tG\tNA\t60" in lines
+    assert "chr1\t5\t2\tfemale\tA\tA\t32.5\t60" in lines
+    assert "chr1\t30\t3\tfemale\tA\tG\tNA\t60" in lines
 
 
 @pytest.mark.parametrize(("min_mapq", "depth"), [(0, 20 / 50), (10, 10 / 50)])
@@ -1067,12 +1070,98 @@ def test_window_frame_starts_end():
     pd.testing.assert_frame_equal(part, whole.iloc[1:3].reset_index(drop=True))
 
 
+def indel_records(*records, swap=False, params=Params()):
+    """The indel statistics of ``(ref, alt, female AD, male AD)`` records at positions 10, 20..."""
+    width = max(len(female) for _, _, female, _ in records)
+    female, male = (
+        np.array([list(r[i]) + [0] * (width - len(r[i])) for r in records]) for i in (2, 3)
+    )
+    if swap:
+        female, male = male, female
+    counts = ContigCounts(
+        "c",
+        np.arange(1, len(records) + 1) * 10,
+        np.array([r[0] for r in records], dtype=object),
+        np.array([r[1] for r in records], dtype=object),
+        female,
+        male,
+    )
+    return site_stats(counts, params)
+
+
+SIZED_INDELS = [
+    # REF is male-specific, its partner a 10 bp deletion (Y)
+    (("ACGTACGTACG", "A", (20, 0), (10, 10)), 0, 10),
+    # an insertion that is the female-specific allele itself
+    (("A", "ATTT", (10, 10), (0, 20)), 3, 0),
+    # the partner of the male-specific REF has its length: counted once, as without the option
+    (("AC", "GT,A", (20, 0, 0), (10, 10, 0)), 0, 1),
+]
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_indel_sizes_weight_the_specific_counts(swap):
+    records = [r for r, _, _ in SIZED_INDELS]
+    stats = indel_records(*records, swap=swap)
+    depth = np.ones(100)
+
+    def windows(weight):
+        p = Params(window_size=100, output_resolution=100, indel_size_weight=weight)
+        return window_frame("c", 0, 100, None, depth, depth, p, indel_stats=stats).iloc[0]
+
+    off, on = windows("off"), windows("on")
+    female, male = ("male", "female") if swap else ("female", "male")
+    assert (off[f"{female}_indels"], off[f"{male}_indels"]) == (1, 2)
+    assert (on[f"{female}_indels"], on[f"{male}_indels"]) == (3, 11)
+    assert on["diff_female_male_indels"] == on["female_indels"] - on["male_indels"]
+    assert on["ratio_male_female_indels"] == on["male_indels"] / on["female_indels"]
+    for column in ("n_indels_used", "prop_female_indels", "prop_male_indels"):
+        assert on[column] == off[column]
+    assert on[f"prop_{male}_indels"] <= 1
+
+
+def test_indel_size_of_each_specific_allele():
+    stats = indel_records(*(r for r, _, _ in SIZED_INDELS))
+    sizes = specific_sizes(stats)
+    for pool, column in (("female", 1), ("male", 2)):
+        largest = np.max([s for (name, _), s in sizes.items() if name == pool], axis=0)
+        assert largest.tolist() == [case[column] for case in SIZED_INDELS]
+    frame = specific_frame(stats, np.zeros(3), np.zeros(3), INDEL_COLUMNS)
+    assert frame.loc[frame["pos"] == 10, ["pool", "allele", "size"]].values.tolist() == [
+        ["male", "ACGTACGTACG", 10]
+    ]
+    # a partner that is not a sequence has no length
+    symbolic = indel_records(("ACGT", "<DEL>", (20, 0), (10, 10)))
+    assert specific_sizes(symbolic)["male", 0].tolist() == [1]
+
+
+def test_record_with_several_specific_alleles_counts_the_largest_size():
+    # only wide ranges make several alleles specific to one pool: here all three of the male pool
+    p = Params(
+        window_size=100, output_resolution=100, range_het=(0.3, 0.4), range_hom=(0.0, 1.0),
+        indel_size_weight="on",
+    )  # fmt: skip
+    stats = indel_records(("A", "ATTTTTT,AT", (30, 0, 0), (10, 10, 10)), params=p)
+    assert [int(s[0]) for (pool, _), s in specific_sizes(stats).items() if pool == "male"] == [6, 6, 1]
+    depth = np.ones(100)
+    row = window_frame("c", 0, 100, None, depth, depth, p, indel_stats=stats).iloc[0]
+    assert (row["female_indels"], row["male_indels"], row["prop_male_indels"]) == (0, 6, 1)
+
+
+def test_indel_size_weight_is_checked():
+    with pytest.raises(InputError):
+        Params(indel_size_weight="yes")
+
+
+@pytest.mark.parametrize("weight", ["off", "on"])
 @pytest.mark.parametrize("threads", [1, 2])
-def test_chunked_run_gives_the_same_outputs(tmp_path, indel_vcf, monkeypatch, threads):
+def test_chunked_run_gives_the_same_outputs(tmp_path, indel_vcf, monkeypatch, threads, weight):
     female = make_chunk_bam(tmp_path / "female.bam")
     male = make_bam(tmp_path / "male.bam", [("chr1", 0, "A" * 50, 60), ("chr2", 0, "A" * 30, 60)])
     bed = write_bed(tmp_path, "chr1\t18\t23\n")
-    params = Params(min_depth=2, window_size=20, output_resolution=10)
+    params = Params(
+        min_depth=2, window_size=20, output_resolution=10, indel_size_weight=weight
+    )
     for region in (None, "chr1:5-44"):
         ref = run_analysis(
             indel_vcf, "F", "M", female, male, tmp_path / "ref", params,

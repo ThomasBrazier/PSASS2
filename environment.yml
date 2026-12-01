@@ -22,4 +22,4 @@ dependencies:
   - r-plotly
   - r-jsonlite
   - pip:
-      - git+https://github.com/ThomasBrazier/pyPSASS.git
+      - git+https://github.com/ThomasBrazier/PSASS2.git

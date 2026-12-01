@@ -1,3 +1,7 @@
+[ ]  PSASS2's own environment.yml, README.md and pyproject.toml still point to pyPSASS
+[x] option yann --indels-count-mutilple-times
+
+
 [ ] List + summary statistics (number, %) of unmapped reads
 [ ] In qc_report.txt add % to numbers
 [x] Rescale y axis for coverage/depth

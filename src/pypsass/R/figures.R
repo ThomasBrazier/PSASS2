@@ -130,6 +130,8 @@ ratio_scale = function() {
 # Female-minus-male SNPs or indels: female colour above 0, male colour below, neutral at 0.
 SIGN_LABEL = "Female - male SNPs"
 INDEL_SIGN_LABEL = "Female - male indels"
+# set by main() with --indel-size-weight on, when the counts are sums of indel sizes
+indel_unit = ""
 
 sign_palette = function() {
   c(female_dark = FEMALE[["dark"]], female_light = FEMALE[["light"]],
@@ -233,9 +235,9 @@ manhattan_figure = function(data, layout) {
       genome_panel(data, "male_snps", "Male SNPs", MALE, snps, layout, FALSE),
       genome_panel(data, "female_snps", "Female SNPs", FEMALE, snps, layout, FALSE),
       diff_panel(data, "diff_snps", SIGN_LABEL, layout, FALSE),
-      genome_panel(data, "male_indels", "Male indels", MALE, indels, layout, FALSE),
-      genome_panel(data, "female_indels", "Female indels", FEMALE, indels, layout, FALSE),
-      diff_panel(data, "diff_indels", INDEL_SIGN_LABEL, layout, FALSE),
+      genome_panel(data, "male_indels", paste0("Male indels", indel_unit), MALE, indels, layout, FALSE),
+      genome_panel(data, "female_indels", paste0("Female indels", indel_unit), FEMALE, indels, layout, FALSE),
+      diff_panel(data, "diff_indels", paste0(INDEL_SIGN_LABEL, indel_unit), layout, FALSE),
       genome_panel(data, "fst_plot", FST_LABEL, NEUTRAL, fst_scale(), layout, FALSE),
       depth_panel(data, layout, TRUE)
     ),
@@ -269,10 +271,10 @@ contig_figure = function(data, contig) {
       contig_panel(data, "female_snps", "Female SNPs", FEMALE[["dark"]], snps, x_name) +
         no_x,
       diff_contig_panel(data, "diff_snps", SIGN_LABEL, x_name) + no_x,
-      contig_panel(data, "male_indels", "Male indels", MALE[["dark"]], indels, x_name) + no_x,
-      contig_panel(data, "female_indels", "Female indels", FEMALE[["dark"]], indels, x_name) +
+      contig_panel(data, "male_indels", paste0("Male indels", indel_unit), MALE[["dark"]], indels, x_name) + no_x,
+      contig_panel(data, "female_indels", paste0("Female indels", indel_unit), FEMALE[["dark"]], indels, x_name) +
         no_x,
-      diff_contig_panel(data, "diff_indels", INDEL_SIGN_LABEL, x_name) + no_x,
+      diff_contig_panel(data, "diff_indels", paste0(INDEL_SIGN_LABEL, indel_unit), x_name) + no_x,
       contig_panel(data, "fst_plot", FST_LABEL, NEUTRAL[["dark"]], fst_scale(), x_name) + no_x,
       depth_contig_panel(data, x_name)
     ),
@@ -379,11 +381,11 @@ circos_tracks = function(data) {
     sgtr::single_metric_track("Snps_males", label = "M\nSNPs", colors = MALE[["dark"]], ylim = snps),
     sgtr::single_metric_track("Snps_diff", label = "F-M\nSNPs", colors = sign_circos_colour,
                               ylim = diff_limits(data$Snps_diff)),
-    sgtr::single_metric_track("Indels_females", label = "F\nindel", colors = FEMALE[["dark"]],
+    sgtr::single_metric_track("Indels_females", label = paste0("F\nindel", if (nzchar(indel_unit)) " bp" else ""), colors = FEMALE[["dark"]],
                               ylim = indels),
-    sgtr::single_metric_track("Indels_males", label = "M\nindel", colors = MALE[["dark"]],
+    sgtr::single_metric_track("Indels_males", label = paste0("M\nindel", if (nzchar(indel_unit)) " bp" else ""), colors = MALE[["dark"]],
                               ylim = indels),
-    sgtr::single_metric_track("Indels_diff", label = "F-M\nindel", colors = sign_circos_colour,
+    sgtr::single_metric_track("Indels_diff", label = paste0("F-M\nindel", if (nzchar(indel_unit)) " bp" else ""), colors = sign_circos_colour,
                               ylim = diff_limits(data$Indels_diff)),
     sgtr::single_metric_track("Depth_ratio", label = "Depth\nratio", colors = depth_circos_colour,
                               ylim = c(0, MAX_RATIO))
@@ -623,6 +625,10 @@ main = function(args) {
   layout = genome_layout(contigs)
   windows = prepare_windows(windows, contigs)
   genome = add_genome_coordinates(windows, layout)
+  if (length(args) == 6) {
+    summary = jsonlite::read_json(args[6], simplifyVector = TRUE)
+    if (identical(summary$indel_size_weight, "on")) indel_unit <<- " (bp)"
+  }
   tracks = c("male_snps", "female_snps", "diff_snps", "male_indels", "female_indels", "diff_indels",
              "fst_plot", "ratio_plot")
   drawn = genome[, c("contig", "x", "shade", tracks, "avg_het_female", "avg_het_male")]
@@ -640,7 +646,6 @@ main = function(args) {
   }
 
   if (length(args) == 6) {
-    summary = jsonlite::read_json(args[6], simplifyVector = TRUE)
     if (!is.null(summary$pools$female$sfs_unfolded)) {
       save_figure(sfs_figure(summary, "sfs", TRUE), file.path(figure_dir, "sfs_folded"), 90)
       save_figure(sfs_figure(summary, "sfs_unfolded", FALSE), file.path(figure_dir, "sfs_unfolded"), 90)
@@ -669,4 +674,5 @@ main = function(args) {
   }
 }
 
-main(commandArgs(trailingOnly = TRUE))
+# not when sourced for its helpers (hypotheses.R)
+if (sys.nframe() == 0) main(commandArgs(trailingOnly = TRUE))

@@ -91,6 +91,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="keep only SNPs with exactly one ALT allele (drop multiallelic sites)",
     )
     a.add_argument("--min-depth", type=int, default=D.min_depth)
+    a.add_argument(
+        "--indel-size-weight",
+        choices=("off", "on"),
+        default=D.indel_size_weight,
+        help="on: a pool-specific indel counts as many sites as its size in bp "
+        "(default: %(default)s, one site per indel)",
+    )
     a.add_argument("--window-size", type=int, default=D.window_size)
     a.add_argument("--output-resolution", type=int, default=D.output_resolution)
     a.add_argument("--freq-het", type=float, default=D.freq_het)
@@ -198,6 +205,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="parametric bootstrap replicates under the null model, to calibrate delta BIC and "
         "the highest window Bayes factor (default: %(default)s)",
     )
+    m.add_argument(
+        "--sex-min-block",
+        type=int,
+        default=D.sex_min_block,
+        help="bp that consecutive windows of one signal must span to count when inferring the "
+        "sex system (default: twice --window-size)",
+    )
     return p
 
 
@@ -207,6 +221,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         params = Params(
             min_depth=args.min_depth,
+            indel_size_weight=args.indel_size_weight,
             window_size=args.window_size,
             output_resolution=args.output_resolution,
             freq_het=args.freq_het,
@@ -230,6 +245,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             min_model_sites=args.min_model_sites,
             posterior_threshold=args.posterior_threshold,
             bootstrap=args.bootstrap,
+            sex_min_block=args.sex_min_block,
         )
         out = run_analysis(
             args.vcf,

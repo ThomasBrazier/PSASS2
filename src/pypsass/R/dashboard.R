@@ -62,7 +62,7 @@ main = function(args) {
     if (length(found)) substring(found[1], nchar(prefix) + 1) else NULL
   }
   windows = read_table(args[1], c("contig", TEXT_COLUMNS))
-  snps = read_table(args[2], c("contig", "pool", "allele"))
+  snps = read_table(args[2], c("contig", "pool", "ref", "allele"))
   indels = read_table(args[3], c("contig", "pool", "ref", "allele"))
   fst = read_table(args[4], "contig")
   contigs = read_table(args[5], "contig")

@@ -1061,6 +1061,23 @@ something only in windows with gametologs.</p>
 """,
         ),
         (
+            "verdict",
+            "The verdict: sex system and sex of the reference",
+            """
+<p>The last step turns the windows and the genome-wide fit into one answer: a system
+(<code>XY</code>, <code>ZW</code>, <code>none</code> or <code>ambiguous</code>) and whether the
+reference holds the sex-limited sequence (<code>heterogametic</code>, <code>homogametic</code> or
+<code>undetermined</code>). It counts runs of consecutive windows of at least
+<code>--sex-min-block</code> bp (default: two window sizes), because isolated windows occur without
+sex-linkage, and BIC on linked sites is over-confident. The rules are listed in the <em>Sex
+system</em> section of the README.</p>
+<p>Its limits: the thresholds were not calibrated by simulation; a male-limited B chromosome is
+reported as Y sequence (flagged in a note when the genome-wide model does not support XY); a
+heterogametic reference whose Y windows are below 0.2 of the median depth is read as homogametic
+or undetermined; and contigs shorter than the minimum block are ignored.</p>
+""",
+        ),
+        (
             "use",
             "Options and outputs",
             table(["option", "default", "meaning"], OPTIONS)

@@ -38,7 +38,7 @@
   const WINDOW_GROUPS = [
     ["Core signals", [
       "fst", "female_snps", "male_snps", "diff_female_male_snps", "female_indels", "male_indels",
-      "depth_ratio", "sex_linkage_score",
+      "diff_female_male_indels", "depth_ratio", "sex_linkage_score",
     ]],
     ["Model decision", Object.keys(SEX_TRACKS)],
     [OTHER_GROUP, [
@@ -46,7 +46,7 @@
       "n_callable_both", "depth_female", "depth_male", "rel_depth_female", "rel_depth_male",
       "depth_ratio_log2", "prop_female_snps", "prop_male_snps", "ratio_male_female_snps",
       "n_indels_used", "prop_female_indels", "prop_male_indels", "ratio_male_female_indels",
-      "diff_female_male_indels", "n_indels", "prop_indels", "avg_het_female", "avg_het_male",
+      "n_indels", "prop_indels", "avg_het_female", "avg_het_male",
       "avg_mapq_female", "avg_mapq_male", "prop_multimap_female", "prop_multimap_male",
       "prop_multiallelic_sites",
     ]],
@@ -1182,6 +1182,7 @@
     snps: {
       n_alleles: "Alleles of the site (REF plus ALT).",
       pool: "Pool the allele is specific to.",
+      ref: "The REF allele of the site.",
       allele: "The pool-specific allele.",
       mapq_female: "Mean mapping quality of the female pool's reads at the site.",
       mapq_male: "Mean mapping quality of the male pool's reads at the site.",
@@ -1201,6 +1202,15 @@
       mapq_male: "Mean mapping quality of the male pool's reads at the site.",
     },
   };
+
+  // With --indel-size-weight on, the specific-indel counts are sums of indel sizes.
+  if (data.summary?.indel_size_weight === "on") {
+    const weighted = " Indels are weighted by size: each counts its length in bp.";
+    for (const key of ["female_indels", "male_indels", "ratio_male_female_indels",
+                       "diff_female_male_indels", "sex_linkage_score"]) {
+      METRIC_HELP.windows[key] += weighted;
+    }
+  }
 
   function checkboxRow(labelText, checked, onChange, help) {
     const row = document.createElement("div");
@@ -1413,6 +1423,39 @@
     return table;
   }
 
+  // The verdict on the sex system and the sex of the reference genome, and its evidence.
+  function buildSexSystem(root, sex) {
+    if (!sex) return;
+    const e = sex.evidence;
+    const row = (label, help, key, digits) => [label, help, fmt(e.xy[key], digits), fmt(e.zw[key], digits)];
+    const bp = " Total length of the runs of consecutive windows spanning at least " +
+      number.format(sex.min_block) + " bp (--sex-min-block).";
+    const verdict = summaryTable("Sex system", ["", "Inferred"], [
+      ["Sex system", "XY, ZW, none or ambiguous.", sex.system],
+      ["Reference genome", "heterogametic: it holds Y or W sequence; homogametic: only X or Z.", sex.genome_sex],
+      ["Reference sex", "The sex the assembled sequence stands for, not that of the sequenced individual.", sex.reference_sex ?? "NA"],
+      ["Support", "The signals behind the call.", sex.support.join(", ") || "NA"],
+      ["Reason", "", sex.reason],
+    ]);
+    verdict.id = "sex-system-table";
+    root.appendChild(verdict);
+    const evidence = summaryTable("Evidence for each system", ["", "XY", "ZW"], [
+      row("Sex-limited depth (bp)", "Y-specific or W-specific windows." + bp, "sex_limited_bp"),
+      row("Hemizygous depth (bp)", "X- or Z-hemizygous windows." + bp, "hemizygous_bp"),
+      row("Frequency signal (bp)", "Windows with a frequency posterior above the threshold." + bp, "frequency_bp"),
+      row("\u0394BIC", "Against no sex chromosome; negative favours the system.", "delta_bic", 1),
+      row("\u0394BIC, thinned", "On one site per window size.", "thinned_delta_bic", 1),
+    ]);
+    evidence.id = "sex-evidence-table";
+    root.appendChild(evidence);
+    if (sex.notes.length) {
+      const note = document.createElement("p");
+      note.className = "note";
+      note.textContent = "Note: " + sex.notes.join(". ") + ".";
+      root.appendChild(note);
+    }
+  }
+
   // Fitted parameters and model comparison of the sex-linkage model.
   function buildSexModel(root, sex) {
     if (!sex || !sex.models) return;
@@ -1478,6 +1521,7 @@
     fst.querySelector("b").textContent = fmt(s.fst, 4);
     fst.title = "1 - sum of the within-pool diversity / sum of the between-pool diversity over all used sites.";
     root.appendChild(fst);
+    buildSexSystem(root, s.sex_system);
     buildSexModel(root, s.sex_model);
     const note = document.createElement("p");
     note.className = "note";

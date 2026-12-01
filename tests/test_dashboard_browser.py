@@ -1,5 +1,6 @@
 """The controls of the dashboard, in a real browser. Skipped without R, playwright or a browser."""
 
+import json
 import os
 from pathlib import Path
 
@@ -152,6 +153,20 @@ def test_segregation_charts(browser, bams, pool_vcf, tmp_path):
     for chart in ("segregation-freq-plot", "segregation-depth-plot"):
         opened.page.wait_for_selector(f"#{chart} .heatmaplayer")
         assert opened.page.locator(f"#{chart}").bounding_box()["height"] > 500
+    assert opened.errors == []
+    opened.page.close()
+
+
+def test_sex_system_table(browser, bams, pool_vcf, tmp_path):
+    out = run_analysis(pool_vcf, "F", "M", *bams, tmp_path / "o", SMALL)
+    expected = json.loads(out.summary.read_text())["sex_system"]
+    opened = Page(browser, out.dashboard).ready()
+    opened.page.click("#tab-summary")
+    opened.settle()
+    verdict = opened.page.inner_text("#sex-system-table")
+    assert expected["system"] in verdict
+    assert expected["genome_sex"] in verdict
+    assert "Sex-limited depth" in opened.page.inner_text("#sex-evidence-table")
     assert opened.errors == []
     opened.page.close()
 
@@ -457,7 +472,7 @@ def test_window_metrics_by_approach(browser, tmp_path):
         " [...d.querySelectorAll('.row label')].map(l => l.textContent)]))"
     )
     assert list(groups) == ["Core signals", "Model decision", "Data", "Model details"]
-    assert {"fst", "male_indels", "depth_ratio"} <= set(groups["Core signals"])
+    assert {"fst", "male_indels", "diff_female_male_indels", "depth_ratio"} <= set(groups["Core signals"])
     assert groups["Model decision"] == [
         "posterior_frequency", "posterior_depth", "posterior_integrated"
     ]  # fmt: skip
